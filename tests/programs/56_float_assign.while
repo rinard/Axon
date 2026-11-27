@@ -1,4 +1,7 @@
 var x : float, y : float, n : int;
 x := 3.0;
 y := 7.5;
-n := 42
+n := 42;
+printString("x = "); printFloat(x); printString("\n");
+printString("y = "); printFloat(y); printString("\n");
+printString("n = "); printInt(n); printString("\n")

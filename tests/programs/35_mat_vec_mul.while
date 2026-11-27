@@ -17,4 +17,9 @@ while (i < n) {
   Y[i] := s;
   i := i + 1
 };
-r := Y[0] * 1000000 + Y[1] * 10000 + Y[2] * 100 + Y[3]
+r := Y[0] * 1000000 + Y[1] * 10000 + Y[2] * 100 + Y[3];
+printString("n = "); printInt(n); printString("\n");
+printString("i = "); printInt(i); printString("\n");
+printString("k = "); printInt(k); printString("\n");
+printString("s = "); printInt(s); printString("\n");
+printString("r = "); printInt(r); printString("\n")

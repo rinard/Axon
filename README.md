@@ -11,22 +11,58 @@ rejected — so the trusted core never depends on any pass being correct.
 
 ## What is verified
 
-The end-to-end capstone is
-[`compileProgramAst_correctness`](CredibleCompilation/PipelineCorrectness.lean#L667): a
-well-typed source program and the ARM64 program Axon produces exhibit the same observable
-behavior — termination with equal outputs, divergence, and bounds/type-error outcomes are
-all preserved, in both directions (`while_to_arm_correctness` and its converses give the
-bidirectional statement).
+The top-level correctness theorems are the **backward refinement theorems** in
+[PipelineCorrectness.lean](CredibleCompilation/PipelineCorrectness.lean). Each assumes only
+that the driver succeeded (`compileProgramAst prog noOpt = .ok r`) and a fact about the ARM
+program, and concludes a fact about the source program:
+
+| Theorem | If the ARM program … | then the source program … |
+| --- | --- | --- |
+| [`compileProgramAst_arm_halts_implies_program_halts`](CredibleCompilation/PipelineCorrectness.lean#L1949) | reaches `haltFinal` | halts, with observables matching the ARM state |
+| [`compileProgramAst_arm_div_implies_program_unsafe_div`](CredibleCompilation/PipelineCorrectness.lean#L1975) | reaches the div-by-zero handler | divides by zero |
+| [`compileProgramAst_arm_bounds_implies_program_unsafe_bounds`](CredibleCompilation/PipelineCorrectness.lean#L1999) | reaches the bounds-error handler | indexes an array out of bounds |
+| [`compileProgramAst_arm_diverges_implies_program_diverges`](CredibleCompilation/PipelineCorrectness.lean#L2023) | diverges | diverges (`run fuel = .outOfFuel` at every fuel) |
+
+Two further theorems complete the picture:
+[`compileProgramAst_arm_behavior_exhaustive`](CredibleCompilation/PipelineCorrectness.lean#L4136)
+says every compiled program does exactly one of the four things above, and
+[`compileProgramAst_total`](CredibleCompilation/PipelineCorrectness.lean#L921) says the driver
+succeeds on every well-formed program. Together: every behavior of the compiled program is a
+behavior of the source program.
+
+The forward theorems (`compileProgramAst_correctness`, `while_to_arm_correctness` and the
+`*_preservation` families) are supporting results. Their premise is about the optimized TAC
+program, not the source program.
+
+### Intended semantics
+
+These are deliberate choices of the language definition. Compiler and proofs both follow
+them.
+
+- **Float ordered comparisons are true on NaN.** `<`, `<=`, `>`, `>=` follow the AArch64
+  `lt`/`le` conditions after `fcmp`, which hold when the comparison is unordered. So if either
+  operand is NaN, all four are true. IEEE 754 (and C) make them false. `==` and `!=` follow IEEE.
+- **`fmadd`/`fmsub` mean multiply, then add/subtract.** `FloatTernOp.eval` rounds twice
+  ([Core.lean](CredibleCompilation/Core.lean)). The emitted ARM `fmadd`/`fmsub` rounds once, so
+  with FMA fusion (default pipeline) a result can differ in the last bit from `-O0`.
+- **Float addition is commutative, including on NaN.** The semantics treats `a + b` and `b + a`
+  as equal (axiom `FloatBinOp.fadd_comm`), so the sign and payload of a NaN sum are unspecified.
+  AArch64 returns the first NaN operand, so the optimizer may print `nan` where `-O0` prints `-nan`.
+- **`>` and `>=` evaluate their right operand first.** The parser rewrites `a > b` to `b < a` and
+  `a >= b` to `b <= a`. This is visible only when both operands fail: `(1 / z) > A[5]` reports the
+  bounds error, not the division by zero.
 
 The verified surface includes:
 
-- **Front end** — parser, type system, and small-step semantics for `WhileLang`
-  ([Parser.lean](CredibleCompilation/Parser.lean), [TypeSystem.lean](CredibleCompilation/TypeSystem.lean), [Semantics.lean](CredibleCompilation/Semantics.lean)).
+- **Front end** — type system and semantics for `WhileLang`
+  ([TypeSystem.lean](CredibleCompilation/TypeSystem.lean), [Semantics.lean](CredibleCompilation/Semantics.lean)).
+  The parser ([Parser.lean](CredibleCompilation/Parser.lean)) is **not** verified: the theorems
+  start from the parsed program.
 - **Certificate checker** — the proven `checkCertificateExec` and the certificate algebra
   ([ExecChecker.lean](CredibleCompilation/ExecChecker.lean), [Core.lean](CredibleCompilation/Core.lean), [PropChecker.lean](CredibleCompilation/PropChecker.lean)).
-- **Optimization passes** — constant/copy propagation, CSE, DCE, DAE, LICM, induction-variable
-  elimination, rematerialization, constant hoisting, peephole, FMA fusion, register allocation,
-  and a validated interval (bounds) analysis. Each emits a certificate; passes not wired into the
+- **Optimization passes** — constant/copy propagation, CSE, DCE, DAE, LICM, rematerialization,
+  constant hoisting, peephole, FMA fusion, register allocation, and a validated interval (bounds)
+  analysis. Each emits a certificate; passes not wired into the
   default pipeline are retained as verified library code.
 - **Back end** — code generation to ARM64 with a verified, encodability-checked instruction
   encoder ([AsmEnc.lean](CredibleCompilation/AsmEnc.lean)): immediate/offset forms carry their real
@@ -36,6 +72,35 @@ The verified surface includes:
   proofs relating TAC execution to ARM execution
   ([ArmSemantics.lean](CredibleCompilation/ArmSemantics.lean), [ArmCorrectness.lean](CredibleCompilation/ArmCorrectness.lean), [PipelineCorrectness.lean](CredibleCompilation/PipelineCorrectness.lean)).
 
+### Limitations
+
+- **Printed output is outside the verified guarantee.** The semantics do not model output:
+  `printInt`, `printBool`, `printFloat` and `printString` only evaluate their argument (source
+  and TAC) or clobber caller-saved registers (ARM). The theorems cover the final state and the
+  outcome (halt, error, divergence), not what the program prints. The certificate checker does
+  not check prints either, so a pass that changed or removed a print would still be accepted.
+  The passes in the default pipeline keep every print, but no proof enforces this.
+- **Compile-time and assembler limits.** These fail loudly rather than miscompile. The
+  default pipeline is slow on large straight-line programs (600+ variables took over 10 minutes
+  in an external audit). Very large frames (about 9,000 stack variables) overflow the assembler's
+  literal pool.
+
+### Trusted components
+
+The theorems are about the ARM program `r.bodyFlat` run from `r.initArmState`. They rely on
+the following, which are not proved:
+
+- **Start state.** `initArmState` has all registers, stack and flags zero, with the PC at the
+  first body instruction. The emitted prologue (frame setup, variable zeroing) and epilogue
+  that connect this to the real process are not verified.
+- **No inputs.** `Program.run` and `Program.interp` take an `inputs` list, but every theorem uses
+  the default `[]`. The language has no input statement.
+- **Labels.** `collectLabels` is not verified. `wellFormed` rejects `goto`, so it only places
+  labels that no jump targets.
+- **Toolchain.** The parser; the assembly text printer `ppInstr`, except the immediate and
+  offset operands, which go through the verified encoder in `AsmEnc`; the system assembler and
+  linker; and the C runtime ([`Compiler/runtime.c`](Compiler/runtime.c)) used for printing.
+
 ### Axiom cleanliness
 
 [`AxiomCheck.lean`](CredibleCompilation/AxiomCheck.lean) provides `#assert_clean_axioms`, a
@@ -43,12 +108,12 @@ build-failing gate: it fails `lake build` unless the named theorem depends only 
 `propext`, `Classical.choice`, and `Quot.sound` (in particular, it rejects any `sorry`). It is
 asserted on the encoder theorems, which are axiom-clean.
 
-The whole-pipeline capstone is **not** clean under that gate, and this is disclosed honestly: it
-depends on two floating-point **trust axioms** — `FloatBinOp.fadd_comm` (float-add commutativity,
-which is unsound only in the presence of NaN operands) and `Flags.condHolds_float_correct` (the
-IEEE compare-flag model) — plus `native_decide`'s compiler-trust axioms
-(`Lean.ofReduceBool`/`Lean.trustCompiler`). These are the entire trusted mathematical base beyond
-Lean's own.
+The whole-pipeline theorems are **not** clean under that gate. They depend on exactly one further
+axiom, the floating-point **trust axiom** `FloatBinOp.fadd_comm` (see
+[Intended semantics](#intended-semantics)). `#assert_pipeline_axioms` enforces this at build time
+for the top-level theorems. No proof uses `native_decide` or `bv_decide`, so Lean's compiler-trust
+axioms (`Lean.ofReduceBool`/`Lean.trustCompiler`) are not involved. Float comparison is not an axiom: `FloatCmpOp.eval` is
+defined as the AArch64 `fcmp` condition outcome (see [Intended semantics](#intended-semantics)).
 
 ## Building
 

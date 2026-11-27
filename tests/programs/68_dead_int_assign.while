@@ -2,4 +2,7 @@ var x : int, y : int, r : int;
 x := 10;
 y := 20;
 x := 5;
-r := x + y
+r := x + y;
+printString("x = "); printInt(x); printString("\n");
+printString("y = "); printInt(y); printString("\n");
+printString("r = "); printInt(r); printString("\n")

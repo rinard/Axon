@@ -76,59 +76,6 @@ def ArmFReg.toNat : ArmFReg → Nat
 -- § 2. Condition codes and flags
 -- ============================================================
 
-/-- ARM64 condition codes used by the code generator. -/
-inductive Cond where
-  | eq | ne | lt | le | gt | ge | hs | lo
-  deriving Repr, DecidableEq
-
-/-- Condition flags set by `cmp`. We store both operands so that
-    signed comparison (`slt`/`sle`) is exact for all 64-bit values. -/
-structure Flags where
-  lhs : BitVec 64
-  rhs : BitVec 64
-  deriving Repr
-
-/-- Evaluate a condition against the flags. -/
-instance : DecidableEq Flags := fun a b =>
-  if h1 : a.lhs = b.lhs then
-    if h2 : a.rhs = b.rhs then isTrue (by cases a; cases b; simp_all)
-    else isFalse (by intro heq; cases heq; exact h2 rfl)
-  else isFalse (by intro heq; cases heq; exact h1 rfl)
-
-def Flags.condHolds (f : Flags) : Cond → Bool
-  | .eq => f.lhs == f.rhs
-  | .ne => f.lhs != f.rhs
-  | .lt => BitVec.slt f.lhs f.rhs
-  | .le => BitVec.sle f.lhs f.rhs
-  | .gt => BitVec.slt f.rhs f.lhs
-  | .ge => BitVec.sle f.rhs f.lhs
-  | .hs => f.rhs ≤ f.lhs
-  | .lo => f.lhs < f.rhs
-
-instance : Inhabited Flags := ⟨Flags.mk 0 0⟩
-
-/-- Flags produced by an AArch64 `fcmp Dn, Dm` (opaque; concrete IEEE-754 behaviour attached
-    via `@[implemented_by]`, exactly like the float binops in `Core`). Real `fcmp` sets NZCV from
-    the IEEE 4-way result (less / equal / greater / unordered). Rather than model NZCV directly, we
-    store a canonical `(lhs, rhs)` pair whose `condHolds` reproduces the AArch64 condition-code
-    outcomes for every `Cond`:
-    * a < b (ordered)  → (0, 1)                 : {ne, lt, le, lo}
-    * a > b (ordered)  → (1, 0)                 : {ne, gt, ge, hs}
-    * a = b            → (0, 0)                 : {eq, le, ge, hs}
-    * unordered (NaN)  → (INT64_MIN, 0)         : {ne, lt, le, hs}  (N≠V and C=1)
-    Storing raw bit patterns (the old model) was wrong: signed comparison of IEEE bits reverses
-    order for negative floats and mishandles NaN/±0. -/
-def fcmpFlagsImpl (a b : BitVec 64) : Flags :=
-  let x := bitsToF64 a
-  let y := bitsToF64 b
-  if x < y then Flags.mk 0 1                                   -- a < b (ordered)
-  else if y < x then Flags.mk 1 0                              -- a > b (ordered)
-  else if x ≤ y then Flags.mk 0 0                              -- a = b (incl. +0/−0)
-  else Flags.mk (BitVec.ofNat 64 0x8000000000000000) 0        -- unordered (NaN)
-
-@[implemented_by fcmpFlagsImpl]
-opaque fcmpFlags : BitVec 64 → BitVec 64 → Flags
-
 /-- Negate a condition code: the result holds iff the original does not. -/
 def Cond.negate : Cond → Cond
   | .eq => .ne | .ne => .eq
@@ -286,10 +233,6 @@ inductive ArmInstr where
   | asrR     : ArmReg → ArmReg → ArmReg → ArmInstr
   /-- `b label` — unconditional branch. -/
   | b        : Nat → ArmInstr
-  /-- Print library call (`bl _printf`): havocs all caller-saved registers.
-      Carries pre-computed assembly lines for the printf body (sub sp, arg
-      loads, adrp/add for format string, bl _printf, add sp). -/
-  | printCall : List String → ArmInstr
   /-- Typed integer print library call (`bl _printInt`): expects argument
       already in `x0`, havocs all caller-saved registers, no return value. -/
   | callPrintI : ArmInstr

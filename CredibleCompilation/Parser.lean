@@ -36,6 +36,34 @@ inductive Token where
   | lparen | rparen | lbrace | rbrace | lbracket | rbracket | comma | semi | colon : Token
   deriving Repr
 
+/-- `n / (d · 2^e)` rounded down, with the remainder and the divisor used. -/
+private def scaledDiv (n d : Nat) (e : Int) : Nat × Nat × Nat :=
+  if e ≥ 0 then
+    let dd := d <<< e.toNat
+    (n / dd, n % dd, dd)
+  else
+    let nn := n <<< (-e).toNat
+    (nn / d, nn % d, d)
+
+/-- `n / d` (with `d > 0`) correctly rounded to a double, ties to even. Used for
+    decimal literals so they are rounded once, as C's `strtod` does. -/
+def ratToFloat (n d : Nat) : Float := Id.run do
+  if n == 0 then return 0.0
+  -- Pick `e` so that `q = n / (d · 2^e)` has 53 bits (or `e = -1074`: subnormal).
+  let mut e : Int := max ((n.log2 : Int) - (d.log2 : Int) - 52) (-1074)
+  let (q0, _, _) := scaledDiv n d e
+  if q0 ≥ 2 ^ 53 then e := e + 1
+  else if q0 < 2 ^ 52 && e > -1074 then e := e - 1
+  let (q₁, r, dd) := scaledDiv n d e
+  let mut q := if 2 * r > dd || (2 * r == dd && q₁ % 2 == 1) then q₁ + 1 else q₁
+  if q == 2 ^ 53 then
+    q := 2 ^ 52
+    e := e + 1
+  if q < 2 ^ 52 then return Float.ofBits q.toUInt64          -- subnormal (e = -1074)
+  let biased := e + 1075                                     -- value = q · 2^e, q ∈ [2^52, 2^53)
+  if biased ≥ 2047 then return Float.ofBits 0x7FF0000000000000  -- overflow: +∞
+  return Float.ofBits ((biased.toNat <<< 52) ||| (q - 2 ^ 52)).toUInt64
+
 private def keywords : List String :=
   ["var", "array", "int", "bool", "float", "if", "else", "while", "skip", "true", "false",
    "intToFloat", "floatToInt", "exp", "sqrt", "sin", "cos", "tan",
@@ -120,17 +148,15 @@ where
         match rest' with
         | '.' :: rest'' =>
           let (frac, rest''') := spanDigits rest''
-          let intPart : Float := Float.ofNat (digits.foldl (fun a d => a * 10 + d.toNat - '0'.toNat) 0)
-          let fracPart : Float :=
-            if frac.isEmpty then 0.0
-            else
-              let fracVal := Float.ofNat (frac.foldl (fun a d => a * 10 + d.toNat - '0'.toNat) 0)
-              let fracDiv := Float.ofNat (10 ^ frac.length)
-              fracVal / fracDiv
-          go rest''' (.fnum (intPart + fracPart) :: acc)
+          -- `I.F` is exactly (I·10^|F| + F) / 10^|F|; convert with one rounding.
+          let mant := (digits ++ frac).foldl (fun a d => a * 10 + d.toNat - '0'.toNat) 0
+          go rest''' (.fnum (ratToFloat mant (10 ^ frac.length)) :: acc)
         | _ =>
           let n := digits.foldl (fun acc d => acc * 10 + d.toNat - '0'.toNat) 0
-          go rest' (.num (Int.ofNat n) :: acc)
+          -- 2^63 is allowed here only for `-9223372036854775808`; `parseAtom`
+          -- rejects it without the minus sign.
+          if n > 2 ^ 63 then .error s!"integer literal {n} is out of range for a 64-bit int"
+          else go rest' (.num (Int.ofNat n) :: acc)
       else if c == '"' then
         match scanStr rest ([] : List Char) with
         | .error e => .error e
@@ -146,11 +172,19 @@ where
 -- § 2. Parser (mutual recursive)
 -- ============================================================
 
+/-- Does the token stream continue an integer expression (binary or comparison operator)? -/
+private def continuesIntExpr : List Token → Bool
+  | Token.op o :: _ =>
+    ["+", "-", "*", "/", "%", "<<", ">>", "&", "|", "^", "<", "<=", ">", ">=", "==", "!="].contains o
+  | _ => false
+
 mutual
 
 partial def parseAtom (toks : List Token) : Except String (SExpr × List Token) :=
   match toks with
-  | Token.num n :: rest => .ok (.lit n, rest)
+  | Token.num n :: rest =>
+    if n ≥ 2 ^ 63 then .error s!"integer literal {n} is out of range for a 64-bit int"
+    else .ok (.lit n, rest)
   | Token.fnum f :: rest => .ok (.flit f, rest)
   | Token.kw "intToFloat" :: Token.lparen :: rest => do
     let (e, rest') ← parseExpr rest
@@ -329,10 +363,16 @@ partial def parseBAtom (toks : List Token) : Except String (SBool × List Token)
   | Token.kw "true" :: rest => .ok (.lit true, rest)
   | Token.kw "false" :: rest => .ok (.lit false, rest)
   | Token.lparen :: rest => do
-    -- Try as boolean expression first
-    match parseBOr rest with
-    | .ok (b, Token.rparen :: rest'') => .ok (b, rest'')
-    | _ =>
+    -- Try as boolean expression first. A lone variable parses as a boolean, so
+    -- `(a) + 1` would succeed with `+ 1` left over: reject the boolean reading
+    -- when the next token continues an integer expression.
+    let asBool := match parseBOr rest with
+      | .ok (b, Token.rparen :: rest'') =>
+        if continuesIntExpr rest'' then none else some (b, rest'')
+      | _ => none
+    match asBool with
+    | some r => .ok r
+    | none =>
       -- Fall back: parenthesized int expr, then comparison op
       let (e1, rest') ← parseExpr (Token.lparen :: rest)
       match rest' with
@@ -348,6 +388,8 @@ partial def parseBAtom (toks : List Token) : Except String (SBool × List Token)
     .ok (.not b, rest')
   | _ => do
     let (e1, rest) ← parseExpr toks
+    -- `a > b` is `b < a` and `a >= b` is `b <= a`: the right operand is evaluated
+    -- first. Intended semantics (visible only when both operands fail).
     match rest with
     | Token.op "<" :: rest' =>  do let (e2, r) ← parseExpr rest'; .ok (.cmp .lt e1 e2, r)
     | Token.op "<=" :: rest' => do let (e2, r) ← parseExpr rest'; .ok (.cmp .le e1 e2, r)
@@ -467,10 +509,8 @@ partial def parseStmtAtom (toks : List Token) : Except String (Stmt × List Toke
       | _ => .error "expected '}' after while body"
     | _ => .error "expected '{' after while condition"
   | Token.ident lbl :: Token.colon :: rest => .ok (.label lbl, rest)
-  | Token.kw "print" :: Token.str fmt :: rest => do
-    let (args, rest') ← parsePrintArgs rest ([] : List SExpr)
-    .ok (.print fmt args, rest')
-  | Token.kw "print" :: _ => .error "expected string literal after 'print'"
+  | Token.kw "print" :: _ =>
+    .error "'print' is not supported; use printInt, printBool, printFloat or printString"
   | Token.kw "printInt" :: Token.lparen :: rest => do
     let (e, rest') ← parseExpr rest
     match rest' with
@@ -506,14 +546,6 @@ partial def parseStmt' (lhs : Stmt) (toks : List Token) : Except String (Stmt ×
     let (rhs, rest') ← parseStmtAtom rest
     parseStmt' (.seq lhs rhs) rest'
   | _ => .ok (lhs, toks)
-
-/-- Parse comma-separated expressions for print arguments. -/
-partial def parsePrintArgs (toks : List Token) (acc : List SExpr) : Except String (List SExpr × List Token) :=
-  match toks with
-  | Token.comma :: rest => do
-    let (e, rest') ← parseExpr rest
-    parsePrintArgs rest' (acc ++ [e])
-  | _ => .ok (acc, toks)
 
 end
 
@@ -657,6 +689,13 @@ private def sExprToSBool (lookupVar : Var → Option VarTy)
   | .arrRead arr idx => if lookupArr arr == some .bool then some (.barrRead arr idx) else none
   | _ => none
 
+/-- Inverse of `sExprToSBool`: a parenthesized variable or array read parses as a
+    boolean (`x := (a)`); view it as an expression when the destination is not bool. -/
+private def sBoolToSExpr : SBool → Option SExpr
+  | .bvar x => some (.var x)
+  | .barrRead arr idx => some (.arrRead arr idx)
+  | _ => none
+
 /-- Resolve types in a Stmt: convert `.assign` to `.fassign`, `.arrWrite` to `.farrWrite`.
     Also reroute bool-typed `.assign`/`.arrWrite` to `.bassign`/`.barrWrite` when the
     parser-emitted SExpr value can be re-viewed as a SBool (a `.bvar` or `.barrRead`). -/
@@ -671,7 +710,10 @@ private partial def resolveStmt (lookupVar : Var → Option VarTy)
       | some b => .bassign x b
       | none => .assign x e'
     else .assign x e'
-  | .bassign x b => .bassign x (resolveSBool lookupVar lookupArr b)
+  | .bassign x b =>
+    match lookupVar x != some .bool, sBoolToSExpr b with
+    | true, some e => resolveStmt lookupVar lookupArr (.assign x e)
+    | _, _ => .bassign x (resolveSBool lookupVar lookupArr b)
   | .arrWrite arr idx val =>
     let idx' := resolveSExpr lookupVar lookupArr idx
     let val' := resolveSExpr lookupVar lookupArr val
@@ -682,7 +724,10 @@ private partial def resolveStmt (lookupVar : Var → Option VarTy)
       | none => .arrWrite arr idx' val'
     else .arrWrite arr idx' val'
   | .barrWrite arr idx bval =>
-    .barrWrite arr (resolveSExpr lookupVar lookupArr idx) (resolveSBool lookupVar lookupArr bval)
+    match lookupArr arr != some .bool, sBoolToSExpr bval with
+    | true, some e => resolveStmt lookupVar lookupArr (.arrWrite arr idx e)
+    | _, _ =>
+      .barrWrite arr (resolveSExpr lookupVar lookupArr idx) (resolveSBool lookupVar lookupArr bval)
   | .seq s1 s2 => .seq (resolveStmt lookupVar lookupArr s1) (resolveStmt lookupVar lookupArr s2)
   | .ite b s1 s2 =>
     .ite (resolveSBool lookupVar lookupArr b) (resolveStmt lookupVar lookupArr s1) (resolveStmt lookupVar lookupArr s2)
@@ -693,7 +738,6 @@ private partial def resolveStmt (lookupVar : Var → Option VarTy)
   | .label lbl => .label lbl
   | .goto lbl => .goto lbl
   | .ifgoto b lbl => .ifgoto (resolveSBool lookupVar lookupArr b) lbl
-  | .print fmt args => .print fmt (args.map (resolveSExpr lookupVar lookupArr))
   | .printInt e => .printInt (resolveSExpr lookupVar lookupArr e)
   | .printBool b => .printBool (resolveSBool lookupVar lookupArr b)
   | .printFloat e => .printFloat (resolveSExpr lookupVar lookupArr e)

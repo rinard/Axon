@@ -19,4 +19,8 @@ while (i < n) {
   checksum := checksum + Y[i];
   i := i + 1
 };
-skip
+skip;
+printString("n = "); printInt(n); printString("\n");
+printString("a = "); printInt(a); printString("\n");
+printString("i = "); printInt(i); printString("\n");
+printString("checksum = "); printInt(checksum); printString("\n")

@@ -68,6 +68,13 @@ def imWiden (old merged : IMap) : IMap :=
     if oldR.lo == iBot && oldR.hi == iTop then (v, newR)
     else (v, oldR.widen newR)
 
+/-- Treat any range reaching past the sentinels as top. Transfer functions (e.g. `mul`)
+    can push bounds past `iBot`/`iTop`; if such a range is kept, widening never reaches
+    a fixpoint and the worklist never empties. Only loses precision: the analysis
+    result is re-validated by the checker. -/
+def imClamp (m : IMap) : IMap :=
+  m.map fun (v, r) => (v, if r.lo < iBot || r.hi > iTop then irTop else r)
+
 def imBeq (a b : IMap) : Bool :=
   let norm (m : IMap) := m.filter (fun (_, r) => !(r.lo == iBot && r.hi == iTop))
   let an := norm a; let bn := norm b
@@ -157,7 +164,7 @@ partial def analyzeIntervalsLoop (prog : Prog)
       let (ivals', newWork) := succs.foldl (fun (ivs, work) pc' =>
         if pc' >= prog.size then (ivs, work)
         else
-          let outM := successorIMap m instr pc'
+          let outM := imClamp (successorIMap m instr pc')
           match ivs[pc']? with
           | some (some old) =>
             let merged := imJoin old outM

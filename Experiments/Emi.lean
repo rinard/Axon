@@ -101,8 +101,6 @@ partial def ppStmt (ind : String) : Stmt → List String
     [ind ++ "} else {"] ++ ppStmt (ind ++ "  ") e ++ [ind ++ "}"]
   | .loop c body =>
     [ind ++ "while (" ++ ppSBool c ++ ") {"] ++ ppStmt (ind ++ "  ") body ++ [ind ++ "}"]
-  | .print fmt args =>
-    [ind ++ "print \"" ++ escStr fmt ++ "\"" ++ (if args.isEmpty then "" else ", " ++ String.intercalate ", " (args.map ppSExpr))]
   | .printInt e => [s!"{ind}printInt({ppSExpr e})"]
   | .printFloat e => [s!"{ind}printFloat({ppSExpr e})"]
   | .printBool b => [s!"{ind}printBool({ppSBool b})"]
@@ -175,7 +173,6 @@ partial def coverInterp (fuel : Nat) (σ : Store) (am : ArrayMem)
   | .label _ => some (σ, am, cov)
   | .goto _ => some (σ, am, cov)
   | .ifgoto b _ => if b.isSafe σ am decls then some (σ, am, cov) else none
-  | .print _ args => if args.all (·.isSafe σ am decls) then some (σ, am, cov) else none
   | .printInt e => if e.isSafe σ am decls then some (σ, am, cov) else none
   | .printBool b => if b.isSafe σ am decls then some (σ, am, cov) else none
   | .printFloat e => if e.isSafe σ am decls then some (σ, am, cov) else none
@@ -279,7 +276,6 @@ partial def metaStmt (mode : String) : Stmt → Stmt
   | .printInt e => .printInt (metaSExpr mode e)
   | .printFloat e => .printFloat (metaSExpr mode e)
   | .printBool b => .printBool (metaSBool mode b)
-  | .print fmt args => .print fmt (args.map (metaSExpr mode))
   | s => s
 
 -- ============================================================

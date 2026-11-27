@@ -11,4 +11,6 @@ i := 0;
 while (i < 3) {
   s := s + A[i] * B[i];
   i := i + 1
-}
+};
+printString("i = "); printInt(i); printString("\n");
+printString("s = "); printInt(s); printString("\n")

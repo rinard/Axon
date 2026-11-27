@@ -5,4 +5,7 @@ if (y != 0) {
   r := x / y
 } else {
   r := 0 - 1
-}
+};
+printString("x = "); printInt(x); printString("\n");
+printString("y = "); printInt(y); printString("\n");
+printString("r = "); printInt(r); printString("\n")

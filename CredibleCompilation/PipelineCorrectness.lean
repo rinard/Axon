@@ -13,12 +13,21 @@ The theorems are parameterized over an arbitrary list of certificate-checked
 optimization passes. Each pass either succeeds (certificate validates) and
 transforms the program, or fails and leaves the program unchanged.
 
-## Key theorems
-- `applyPasses_preserves_halt_am`: pipeline preserves halting behavior with AM
-- `applyPasses_preserves_error_am`: pipeline preserves error behavior with AM
-- `while_to_arm_correctness`: full While→ARM for halting programs
-- `while_to_arm_error_preservation`: full While→ARM for error programs
-- `while_to_arm_divergence_preservation`: full While→ARM for diverging programs
+## Top-level correctness theorems
+The backward refinement theorems: from `compileProgramAst prog noOpt = .ok r`,
+every ARM behavior is a source behavior.
+- `compileProgramAst_arm_halts_implies_program_halts`
+- `compileProgramAst_arm_div_implies_program_unsafe_div`
+- `compileProgramAst_arm_bounds_implies_program_unsafe_bounds`
+- `compileProgramAst_arm_diverges_implies_program_diverges`
+
+With `compileProgramAst_arm_behavior_exhaustive` (every ARM run does one of
+the four) and `compileProgramAst_total` (the driver succeeds on well-formed
+programs).
+
+The forward theorems (`while_to_arm_*`, `compileProgramAst_correctness`,
+`*_preservation`) are supporting results; their premise is about the
+optimized TAC program.
 -/
 
 -- ============================================================
@@ -70,7 +79,6 @@ theorem Step_of_code_arrayDecls_eq {p q : Prog}
   | floatToInt_typeError h ht => exact .floatToInt_typeError (hg _ ▸ h) ht
   | floatUnary h hy => exact .floatUnary (hg _ ▸ h) hy
   | floatUnary_typeError h ht => exact .floatUnary_typeError (hg _ ▸ h) ht
-  | print h => exact .print (hg _ ▸ h)
   | printInt h => exact .printInt (hg _ ▸ h)
   | printBool h => exact .printBool (hg _ ▸ h)
   | printFloat h => exact .printFloat (hg _ ▸ h)
@@ -265,8 +273,9 @@ theorem applyPasses_preserves_halt_am (tyCtx : TyCtx)
     · -- Pass failed: identity
       exact ih hHalt
 
-/-- `applyPasses` preserves error behavior with fixed initial AM.
-    Cause is preserved: div-by-zero stays div-by-zero, bounds stays bounds. -/
+/-- `applyPasses` preserves error behavior with fixed initial AM. The
+    statement does not track the cause; see `applyPasses_preserves_errorDiv`
+    and `applyPasses_preserves_errorBounds` for cause-preserving versions. -/
 theorem applyPasses_preserves_error_am (tyCtx : TyCtx)
     (passes : List (String × (Prog → ECertificate)))
     (σ₀ : Store) (hts : TypedStore tyCtx σ₀)
@@ -445,7 +454,7 @@ theorem while_to_arm_correctness
     applyPasses_preserves_halt_am prog.tyCtx passes _ hts hHalt
   have hHalt_init : haltsWithResult prog.compileToTAC 0 prog.initStore σ_tac ArrayMem.init am_opt :=
     hInitEq ▸ hHalt_tac
-  have hbeh_tac : program_behavior_init prog.compileToTAC prog.initStore (.halts σ_tac) :=
+  have hbeh_tac : program_behavior prog.compileToTAC prog.initStore (.halts σ_tac) :=
     ⟨am_opt, hHalt_init⟩
   have hsrc := whileToTAC_refinement prog htcs (.halts σ_tac) hbeh_tac
   simp only at hsrc
@@ -493,7 +502,7 @@ private theorem while_to_arm_errorDiv_source_side
   have hts : TypedStore prog.tyCtx (Store.typedInit prog.tyCtx) := TypedStore.typedInit _
   obtain ⟨σ_o, am_o', hErr_tac⟩ :=
     applyPasses_preserves_errorDiv prog.tyCtx passes _ hts hErr
-  have hErr_init : program_behavior_init prog.compileToTAC prog.initStore (.errorDiv σ_o) :=
+  have hErr_init : program_behavior prog.compileToTAC prog.initStore (.errorDiv σ_o) :=
     ⟨am_o', hInitEq ▸ hErr_tac⟩
   exact whileToTAC_refinement prog htcs (.errorDiv σ_o) hErr_init
 
@@ -511,16 +520,15 @@ private theorem while_to_arm_errorBounds_source_side
   have hts : TypedStore prog.tyCtx (Store.typedInit prog.tyCtx) := TypedStore.typedInit _
   obtain ⟨σ_o, am_o', hErr_tac⟩ :=
     applyPasses_preserves_errorBounds prog.tyCtx passes _ hts hErr
-  have hErr_init : program_behavior_init prog.compileToTAC prog.initStore (.errorBounds σ_o) :=
+  have hErr_init : program_behavior prog.compileToTAC prog.initStore (.errorBounds σ_o) :=
     ⟨am_o', hInitEq ▸ hErr_tac⟩
   exact whileToTAC_refinement prog htcs (.errorBounds σ_o) hErr_init
 
 /-- **While→ARM: division-by-zero cause.**
 
     If the optimized TAC reaches `errorDiv`, then (a) the source While program
-    is unsafe at some fuel (div or bounds — the specific cause match is Phase 7
-    work), and (b) the ARM program steps to a state whose PC is the verified
-    `divS` sentinel. -/
+    divides by zero at some fuel (`unsafeDiv`), and (b) the ARM program steps to
+    a state whose PC is the verified `divS` sentinel. -/
 theorem while_to_arm_div_preservation
     (prog : Program) (htcs : prog.wellFormed = true)
     (passes : List (String × (Prog → ECertificate)))
@@ -562,11 +570,11 @@ theorem while_to_arm_bounds_preservation
 -- § 6. Full end-to-end: While source → ARM (diverges)
 -- ============================================================
 
-/-- **Full end-to-end divergence preservation: While source → ARM.**
-
-    If the optimized TAC diverges, then the source While program diverges
-    (does not terminate at any fuel). -/
-theorem while_to_arm_divergence_preservation
+/-- If the optimized TAC diverges, the source interpreter returns `none` at
+    every fuel. Weak on its own (`interp` is also `none` on a runtime error);
+    helper for `while_to_arm_divergence_preservation`, which states divergence
+    properly and adds ARM divergence. -/
+theorem pipelined_diverges_interp_none
     (prog : Program) (htcs : prog.wellFormed = true)
     (passes : List (String × (Prog → ECertificate)))
     {f : Nat → Cfg}
@@ -579,7 +587,7 @@ theorem while_to_arm_divergence_preservation
   have hts : TypedStore prog.tyCtx (Store.typedInit prog.tyCtx) := TypedStore.typedInit _
   obtain ⟨g, hg, hg0⟩ :=
     applyPasses_preserves_diverge prog.tyCtx passes _ hts hDiv hf0
-  have hdiv_init : program_behavior_init prog.compileToTAC prog.initStore .diverges :=
+  have hdiv_init : program_behavior prog.compileToTAC prog.initStore .diverges :=
     ⟨g, hg, hInitEq ▸ hg0⟩
   exact whileToTAC_refinement prog htcs .diverges hdiv_init
 
@@ -757,35 +765,6 @@ theorem compileProgramAst_bounds_preservation
         applyStandardPipelineFixpoint_eq_applyPasses prog.tyCtx prog.compileToTAC
       rw [heq] at hDriver hErr
       exact while_to_arm_bounds_preservation prog hwf allPasses hDriver hErr
-  · simp at hDriver
-
-/-- **Driver-to-theorem bridge: divergence.**
-
-    If the driver succeeds and the optimized TAC diverges, then the source
-    While program diverges (does not terminate at any fuel). -/
-theorem compileProgramAst_divergence_preservation
-    {prog : Program} {noOpt : Bool} {r : VerifiedAsmResult}
-    (hDriver : compileProgramAst prog noOpt = .ok r)
-    {f : Nat → Cfg}
-    (hDiv : IsInfiniteExec
-      (if noOpt then prog.compileToTAC
-       else applyStandardPipelineFixpoint prog.tyCtx prog.compileToTAC) f)
-    (hf0 : f 0 = Cfg.run 0 (Store.typedInit prog.tyCtx) ArrayMem.init) :
-    ∀ fuel, prog.interp fuel = none := by
-  unfold compileProgramAst at hDriver
-  split at hDriver
-  · rename_i hwf
-    cases noOpt with
-    | true =>
-      simp at hDriver hDiv
-      exact while_to_arm_divergence_preservation prog hwf
-        ([] : List (String × (Prog → ECertificate))) hDiv hf0
-    | false =>
-      simp at hDriver hDiv
-      obtain ⟨allPasses, heq⟩ :=
-        applyStandardPipelineFixpoint_eq_applyPasses prog.tyCtx prog.compileToTAC
-      rw [heq] at hDriver hDiv
-      exact while_to_arm_divergence_preservation prog hwf allPasses hDiv hf0
   · simp at hDriver
 
 -- ============================================================
@@ -966,8 +945,8 @@ theorem compileProgramAst_total (prog : Program) (htcs : prog.wellFormed = true)
 The theorem statements in this section realize Phase 6 (ARM behavior
 exhaustion).  All proofs here are
 **discharged** — this section contains no `sorry`/`admit` (confirmed by
-`#print axioms` on the capstones, which depend only on the two float trust
-axioms + the standard `propext`/`Classical.choice`/`Quot.sound`).
+`#print axioms` on the capstones, which depend only on the float trust axiom
+`FloatBinOp.fadd_comm` and the standard `propext`/`Classical.choice`/`Quot.sound`).
 
 The once "load-bearing missing" lemma `bodyFlat_branch_target_bounded`
 (every branch in `r.bodyFlat` targets a PC ≤ `r.boundsS`) is proven below,
@@ -1116,7 +1095,6 @@ private def armStepResult (s : ArmState) (i : ArmInstr) : ArmState :=
   | .asrR rd rn rm =>
       s.setReg rd (BitVec.sshiftRight (s.regs rn) ((s.regs rm).toNat % 64)) |>.nextPC
   | .b lbl => { s with pc := lbl }
-  | .printCall _ => s.havocCallerSaved (havocRegsFn s) (havocFRegsFn s) |>.nextPC
   | .callPrintI => s.havocCallerSaved (havocRegsFn s) (havocFRegsFn s) |>.nextPC
   | .callPrintB => s.havocCallerSaved (havocRegsFn s) (havocFRegsFn s) |>.nextPC
   | .callPrintF => s.havocCallerSaved (havocRegsFn s) (havocFRegsFn s) |>.nextPC
@@ -1207,7 +1185,6 @@ private theorem ArmStep.eq_armStepResult {prog : ArmProg} {s s' : ArmState}
   | lslR _ _ _ hi => exact ⟨_, hi, rfl⟩
   | asrR _ _ _ hi => exact ⟨_, hi, rfl⟩
   | branch _ hi => exact ⟨_, hi, rfl⟩
-  | printCall _ hi => exact ⟨_, hi, rfl⟩
   | callPrintI hi => exact ⟨_, hi, rfl⟩
   | callPrintB hi => exact ⟨_, hi, rfl⟩
   | callPrintF hi => exact ⟨_, hi, rfl⟩
@@ -1471,9 +1448,7 @@ theorem tac_goto_self_loop_implies_arm_self_loop
     ArmStep r.bodyFlat s s := by
   have hsPc : s.pc = r.pcMap pc := hRel.2.1
   have hNotLib : isLibCallTAC p[pc] = false := by rw [hGoto]; rfl
-  have hNotPrint : ∀ fmt vs, p[pc] ≠ .print fmt vs := by
-    intro fmt vs h; rw [hGoto] at h; exact TAC.noConfusion h
-  have hGenInstr := spec.instrGen pc hPC hNotLib hNotPrint
+  have hGenInstr := spec.instrGen pc hPC hNotLib
   rw [hGoto] at hGenInstr
   have hBodyEq : r.bodyPerPC[pc]'(spec.bodySize ▸ hPC) = [ArmInstr.b (r.pcMap pc)] := by
     simp only [verifiedGenInstr, Option.some.injEq] at hGenInstr
@@ -1566,12 +1541,7 @@ private theorem sentinel_state_unique
     a source self-loop produces an ARM cycle (multi-step Fix B').  In the
     former case, truncate via `ArmStepsN_prefix` to hit any target `N`.
     In the latter, `arm_diverges_of_prefix_reaches_cycle` (generalized
-    Fix B') gives the conclusion directly.
-
-    **Status: deferred.**  External analysis of `step_simulation`'s
-    length-positive output + case-split on source self-loops requires
-    substantial additional infrastructure.  Landed as a stated hypothesis
-    so Phase 7a/b/c can close their `.diverges` branches. -/
+    Fix B') gives the conclusion directly. -/
 private theorem source_diverges_gives_ArmDiverges_init
     (prog : Program) (htcs : prog.wellFormed = true)
     (passes : List (String × (Prog → ECertificate)))
@@ -1688,7 +1658,7 @@ theorem arm_halts_implies_program_halts
     applyPasses_preserves_stepClosedInBounds prog.tyCtx passes _
       (prog.compileToTAC_stepClosed htc)
   have spec := verifiedGenerateAsm_spec hGen
-  obtain ⟨b, hbeh⟩ := has_behavior_init _ (Store.typedInit prog.tyCtx) hSC
+  obtain ⟨b, hbeh⟩ := has_behavior _ (Store.typedInit prog.tyCtx) hSC
   cases b with
   | halts σ_opt =>
     obtain ⟨am_opt, hhalt⟩ := hbeh
@@ -1756,7 +1726,7 @@ theorem arm_div_implies_program_unsafe_div
     applyPasses_preserves_stepClosedInBounds prog.tyCtx passes _
       (prog.compileToTAC_stepClosed htc)
   have spec := verifiedGenerateAsm_spec hGen
-  obtain ⟨b, hbeh⟩ := has_behavior_init _ (Store.typedInit prog.tyCtx) hSC
+  obtain ⟨b, hbeh⟩ := has_behavior _ (Store.typedInit prog.tyCtx) hSC
   cases b with
   | halts σ_opt =>
     exfalso
@@ -1818,7 +1788,7 @@ theorem arm_bounds_implies_program_unsafe_bounds
     applyPasses_preserves_stepClosedInBounds prog.tyCtx passes _
       (prog.compileToTAC_stepClosed htc)
   have spec := verifiedGenerateAsm_spec hGen
-  obtain ⟨b, hbeh⟩ := has_behavior_init _ (Store.typedInit prog.tyCtx) hSC
+  obtain ⟨b, hbeh⟩ := has_behavior _ (Store.typedInit prog.tyCtx) hSC
   cases b with
   | halts σ_opt =>
     exfalso
@@ -1902,7 +1872,7 @@ theorem arm_diverges_implies_program_diverges
       step_count_state_uniqueness n s_mid s_sent hN_mid hReachN
     rw [hmid_eq] at hStep_last
     exact sentinel_stuck spec hPC ⟨s_ext, hStep_last⟩
-  obtain ⟨b, hbeh⟩ := has_behavior_init _ (Store.typedInit prog.tyCtx) hSC
+  obtain ⟨b, hbeh⟩ := has_behavior _ (Store.typedInit prog.tyCtx) hSC
   cases b with
   | halts σ_opt =>
     exfalso
@@ -1930,7 +1900,7 @@ theorem arm_diverges_implies_program_diverges
     obtain ⟨f, hinf, hf0⟩ := hbeh
     -- Source interp is none at all fuels (existing chain).
     have hinterp_none : ∀ fuel, prog.interp fuel = none :=
-      while_to_arm_divergence_preservation prog htcs passes hinf hf0
+      pipelined_diverges_interp_none prog htcs passes hinf hf0
     -- Source is safe at all fuels (new chain via compileToTAC infinite trace).
     obtain ⟨g, hg, hg0⟩ :=
       applyPasses_preserves_diverge prog.tyCtx passes _ hts hinf hf0
@@ -1938,6 +1908,33 @@ theorem arm_diverges_implies_program_diverges
       source_safe_of_compileToTAC_diverges prog htcs hg (hInitEq ▸ hg0)
     intro fuel
     exact (Program.run_outOfFuel_iff prog fuel).mpr ⟨hsafe_all fuel, hinterp_none fuel⟩
+
+/-- **Full end-to-end divergence preservation: While source → ARM.**
+
+    If the optimized TAC diverges, the source program diverges (safe, and out of
+    fuel at every fuel) and the ARM program diverges. -/
+theorem while_to_arm_divergence_preservation
+    (prog : Program) (htcs : prog.wellFormed = true)
+    (passes : List (String × (Prog → ECertificate)))
+    {r : VerifiedAsmResult}
+    (hGen : verifiedGenerateAsm prog.tyCtx
+      (applyPasses prog.tyCtx passes prog.compileToTAC) = .ok r)
+    {f : Nat → Cfg}
+    (hDiv : IsInfiniteExec (applyPasses prog.tyCtx passes prog.compileToTAC) f)
+    (hf0 : f 0 = Cfg.run 0 (Store.typedInit prog.tyCtx) ArrayMem.init) :
+    (∀ fuel, prog.run fuel = .outOfFuel) ∧ ArmDiverges r.bodyFlat r.initArmState := by
+  have htc := prog.wellFormed_typeCheck htcs
+  have hInitEq : Store.typedInit prog.tyCtx = prog.initStore :=
+    Program.typedInit_eq_initStore prog htc
+  have hts : TypedStore prog.tyCtx (Store.typedInit prog.tyCtx) := TypedStore.typedInit _
+  have hinterp_none : ∀ fuel, prog.interp fuel = none :=
+    pipelined_diverges_interp_none prog htcs passes hDiv hf0
+  obtain ⟨g, hg, hg0⟩ :=
+    applyPasses_preserves_diverge prog.tyCtx passes _ hts hDiv hf0
+  have hsafe_all : ∀ fuel, prog.body.safe fuel prog.initStore ArrayMem.init prog.arrayDecls :=
+    source_safe_of_compileToTAC_diverges prog htcs hg (hInitEq ▸ hg0)
+  refine ⟨fun fuel => (Program.run_outOfFuel_iff prog fuel).mpr ⟨hsafe_all fuel, hinterp_none fuel⟩, ?_⟩
+  exact source_diverges_gives_ArmDiverges_init prog htcs passes hGen hDiv (hInitEq ▸ hf0)
 
 -- ============================================================
 -- § 7e. Connecting the driver to backward refinement
@@ -2041,6 +2038,35 @@ theorem compileProgramAst_arm_diverges_implies_program_diverges
         applyStandardPipelineFixpoint_eq_applyPasses prog.tyCtx prog.compileToTAC
       rw [heq] at hDriver
       exact arm_diverges_implies_program_diverges prog hwf allPasses hDriver hDiv
+  · simp at hDriver
+
+/-- **Driver-to-theorem bridge: divergence (forward).**
+
+    If the driver succeeds and the optimized TAC diverges, the source program
+    diverges and the ARM program diverges. -/
+theorem compileProgramAst_divergence_preservation
+    {prog : Program} {noOpt : Bool} {r : VerifiedAsmResult}
+    (hDriver : compileProgramAst prog noOpt = .ok r)
+    {f : Nat → Cfg}
+    (hDiv : IsInfiniteExec
+      (if noOpt then prog.compileToTAC
+       else applyStandardPipelineFixpoint prog.tyCtx prog.compileToTAC) f)
+    (hf0 : f 0 = Cfg.run 0 (Store.typedInit prog.tyCtx) ArrayMem.init) :
+    (∀ fuel, prog.run fuel = .outOfFuel) ∧ ArmDiverges r.bodyFlat r.initArmState := by
+  unfold compileProgramAst at hDriver
+  split at hDriver
+  · rename_i hwf
+    cases noOpt with
+    | true =>
+      simp at hDriver hDiv
+      exact while_to_arm_divergence_preservation prog hwf
+        ([] : List (String × (Prog → ECertificate))) hDriver hDiv hf0
+    | false =>
+      simp at hDriver hDiv
+      obtain ⟨allPasses, heq⟩ :=
+        applyStandardPipelineFixpoint_eq_applyPasses prog.tyCtx prog.compileToTAC
+      rw [heq] at hDriver hDiv
+      exact while_to_arm_divergence_preservation prog hwf allPasses hDriver hDiv hf0
   · simp at hDriver
 
 end Phase7Skeleton
@@ -2239,7 +2265,7 @@ private def armNextPC (s : ArmState) (i : ArmInstr) : Nat :=
 /-- **ArmStep PC projection.**  Every `ArmStep` fires with a specific
     instruction at `s.pc`, and the successor's PC is determined by
     `armNextPC` applied to `s` and that instruction.  Havoc rules
-    (`printCall`, `callPrintI/B/F/S`, `callBinF`, `floatUnaryLibCall`)
+    (`callPrintI/B/F/S`, `callBinF`, `floatUnaryLibCall`)
     modify `regs`/`fregs` but not `pc`. -/
 private theorem ArmStep.pc_eq_armNextPC {prog : ArmProg} {s s' : ArmState}
     (h : ArmStep prog s s') :
@@ -2278,7 +2304,6 @@ private theorem ArmStep.pc_eq_armNextPC {prog : ArmProg} {s s' : ArmState}
   | lslR _ _ _ hi => exact ⟨_, hi, rfl⟩
   | asrR _ _ _ hi => exact ⟨_, hi, rfl⟩
   | branch _ hi => exact ⟨_, hi, rfl⟩
-  | printCall _ hi => exact ⟨_, hi, rfl⟩
   | callPrintI hi => exact ⟨_, hi, rfl⟩
   | callPrintB hi => exact ⟨_, hi, rfl⟩
   | callPrintF hi => exact ⟨_, hi, rfl⟩
@@ -3098,23 +3123,6 @@ private theorem verifiedGenInstr_printFloat_branch_bounded
       refine ⟨?_, ?_, ?_, ?_⟩ <;> intros <;> intro heq <;>
         exact ArmInstr.noConfusion heq
 
-/-- `.print fmt args` always returns `none` (verifiedGenInstr doesn't handle print);
-    so the hypothesis `= some instrs` is vacuous. -/
-private theorem verifiedGenInstr_print_branch_bounded
-    (layout : VarLayout) (pcMap : Nat → Nat) (fmt : String) (args : List Var)
-    (haltS divS boundsS : Nat) (arrayDecls : List (ArrayName × Nat × VarTy))
-    (safe : Bool) {instrs : List ArmInstr}
-    (hGen : verifiedGenInstr layout pcMap (TAC.print fmt args)
-      haltS divS boundsS arrayDecls safe = some instrs) :
-    ∀ instr' ∈ instrs, ∀ lbl,
-      (instr' = ArmInstr.b lbl ∨
-       (∃ rn, instr' = ArmInstr.cbz rn lbl) ∨
-       (∃ rn, instr' = ArmInstr.cbnz rn lbl) ∨
-       (∃ c, instr' = ArmInstr.bCond c lbl)) →
-      lbl ≤ boundsS := by
-  simp only [verifiedGenInstr] at hGen
-  exact absurd hGen (by intro h; cases h)
-
 /-- `.copy dst src`: emits one of four forms — self-copy `[.movR .x0 .x0]`,
     freg-src `vStoreVarFP`, freg-dst `vLoadVar ++ [.fmovToFP]`, or
     int-int `vLoadVar ++ vStoreVar`. All non-branch. -/
@@ -3715,9 +3723,6 @@ private theorem verifiedGenInstr_branch_target_bounded
   | fternop dst op a b c =>
     exact verifiedGenInstr_fternop_branch_bounded layout pcMap dst op a b c haltS divS
       boundsS arrayDecls safe hGen
-  | print fmt args =>
-    exact verifiedGenInstr_print_branch_bounded layout pcMap fmt args haltS divS
-      boundsS arrayDecls safe hGen
   | printInt v =>
     exact verifiedGenInstr_printInt_branch_bounded layout pcMap v haltS divS
       boundsS arrayDecls safe hGen
@@ -3807,18 +3812,6 @@ private theorem entriesToRestores_no_branches (entries : List CallerSaveEntry) :
         refine ⟨?_, ?_, ?_, ?_⟩ <;> intros <;> intro heq <;> exact ArmInstr.noConfusion heq
       · exact ih h
 
-/-- A `.printCall lines` singleton is not a branch. -/
-private theorem printCall_no_branches (lines : List String) :
-    ∀ instr' ∈ [ArmInstr.printCall lines],
-      (∀ lbl, instr' ≠ ArmInstr.b lbl) ∧
-      (∀ rn lbl, instr' ≠ ArmInstr.cbz rn lbl) ∧
-      (∀ rn lbl, instr' ≠ ArmInstr.cbnz rn lbl) ∧
-      (∀ c lbl, instr' ≠ ArmInstr.bCond c lbl) := by
-  intro instr' hmem
-  simp only [List.mem_singleton] at hmem
-  subst hmem
-  refine ⟨?_, ?_, ?_, ?_⟩ <;> intros <;> intro heq <;> exact ArmInstr.noConfusion heq
-
 /-- `genHaltSaveOne` emits at most `.str` or `.fstr` — never branches. -/
 private theorem genHaltSaveOne_no_branches (v : Var) (layout : VarLayout)
     (varMap : List (Var × Nat)) :
@@ -3865,8 +3858,8 @@ private theorem genHaltSave_no_branches (observable : List Var) (layout : VarLay
       3. If X is in the flatMap prefix, find the block it lives in
          (via `List.mem_flatMap`), and therefore the TAC PC (via
          `Array.mem_iff_getElem` on `bodyPerPC.toList`).
-      4. Dispatch on TAC type at that PC: print / lib-call / normal.
-         Print and lib-call use spec fields + the save/restore and printCall
+      4. Dispatch on TAC type at that PC: lib-call / normal.
+         Lib-call uses spec fields + the save/restore
          `_no_branches` helpers for the wrapper pieces; the inner
          `verifiedGenInstr` output is handled via the Phase6Probes2 aggregator.
       5. If X is in the haltSaveBlock suffix, use `spec.haltSaveBlock_eq` +
@@ -3945,47 +3938,18 @@ theorem bodyFlat_branch_target_bounded
       have h1 := pcMap_le_haltS spec l hlLe
       exact Nat.le_trans h1 hHaltBound
     -- Dispatch on TAC type at tac_pc
-    by_cases hPrint : ∃ fmt vs, p[tac_pc] = TAC.print fmt vs
-    · -- print: bodyPerPC[tac_pc] = saves ++ [.printCall lines] ++ restores
-      obtain ⟨lines, hEq⟩ := spec.printSaveRestore tac_pc htac_pc hPrint
+    by_cases hLib : isLibCallTAC p[tac_pc] = true
+    · -- lib-call: bodyPerPC[tac_pc] = saves ++ baseInstrs ++ restores
+      obtain ⟨baseInstrs, hGenInstr, hEq⟩ :=
+        spec.callSiteSaveRestore tac_pc htac_pc hLib
+      -- Derive hRC/hII from hGenInstr (verifiedGenInstr = none when either fails)
+      have hRC : r.layout.regConventionSafe = true := spec.regConventionSafeBool
+      have hII : r.layout.isInjective = true := spec.isInjectiveBool
       rw [hEq] at hXInBlock
       rw [List.mem_append, List.mem_append] at hXInBlock
-      apply close_nb
-      rcases hXInBlock with (hInSaves | hInPrint) | hInRestores
-      · exact entriesToSaves_no_branches _ X hInSaves
-      · exact printCall_no_branches lines X hInPrint
-      · exact entriesToRestores_no_branches _ X hInRestores
-    · -- non-print
-      have hNotPrint : ∀ fmt vs, p[tac_pc] ≠ TAC.print fmt vs := by
-        intro fmt vs h; exact hPrint ⟨fmt, vs, h⟩
-      by_cases hLib : isLibCallTAC p[tac_pc] = true
-      · -- lib-call: bodyPerPC[tac_pc] = saves ++ baseInstrs ++ restores
-        obtain ⟨baseInstrs, hGenInstr, hEq⟩ :=
-          spec.callSiteSaveRestore tac_pc htac_pc hLib
-        -- Derive hRC/hII from hGenInstr (verifiedGenInstr = none when either fails)
-        have hRC : r.layout.regConventionSafe = true := spec.regConventionSafeBool
-        have hII : r.layout.isInjective = true := spec.isInjectiveBool
-        rw [hEq] at hXInBlock
-        rw [List.mem_append, List.mem_append] at hXInBlock
-        rcases hXInBlock with (hInSaves | hInBase) | hInRestores
-        · exact close_nb (entriesToSaves_no_branches _ X hInSaves)
-        · -- X ∈ baseInstrs, apply aggregator.
-          have hLblBranch :
-              X = ArmInstr.b lbl ∨
-              (∃ rn, X = ArmInstr.cbz rn lbl) ∨
-              (∃ rn, X = ArmInstr.cbnz rn lbl) ∨
-              (∃ c, X = ArmInstr.bCond c lbl) := hXForm
-          exact verifiedGenInstr_branch_target_bounded r.layout r.pcMap p[tac_pc]
-            r.haltS r.divS r.boundsS p.arrayDecls (verifiedBoundsSafe p tac_pc)
-            hGenInstr hRC hII
-            hPcBound hHaltBound hDivBound X hInBase lbl hLblBranch
-        · exact close_nb (entriesToRestores_no_branches _ X hInRestores)
-      · -- normal case: bodyPerPC[tac_pc] = verifiedGenInstr output
-        have hNotLib : isLibCallTAC p[tac_pc] = false := by
-          cases h : isLibCallTAC p[tac_pc] <;> simp_all
-        have hGenInstr := spec.instrGen tac_pc htac_pc hNotLib hNotPrint
-        have hRC : r.layout.regConventionSafe = true := spec.regConventionSafeBool
-        have hII : r.layout.isInjective = true := spec.isInjectiveBool
+      rcases hXInBlock with (hInSaves | hInBase) | hInRestores
+      · exact close_nb (entriesToSaves_no_branches _ X hInSaves)
+      · -- X ∈ baseInstrs, apply aggregator.
         have hLblBranch :
             X = ArmInstr.b lbl ∨
             (∃ rn, X = ArmInstr.cbz rn lbl) ∨
@@ -3994,7 +3958,23 @@ theorem bodyFlat_branch_target_bounded
         exact verifiedGenInstr_branch_target_bounded r.layout r.pcMap p[tac_pc]
           r.haltS r.divS r.boundsS p.arrayDecls (verifiedBoundsSafe p tac_pc)
           hGenInstr hRC hII
-          hPcBound hHaltBound hDivBound X hXInBlock lbl hLblBranch
+          hPcBound hHaltBound hDivBound X hInBase lbl hLblBranch
+      · exact close_nb (entriesToRestores_no_branches _ X hInRestores)
+    · -- normal case: bodyPerPC[tac_pc] = verifiedGenInstr output
+      have hNotLib : isLibCallTAC p[tac_pc] = false := by
+        cases h : isLibCallTAC p[tac_pc] <;> simp_all
+      have hGenInstr := spec.instrGen tac_pc htac_pc hNotLib
+      have hRC : r.layout.regConventionSafe = true := spec.regConventionSafeBool
+      have hII : r.layout.isInjective = true := spec.isInjectiveBool
+      have hLblBranch :
+          X = ArmInstr.b lbl ∨
+          (∃ rn, X = ArmInstr.cbz rn lbl) ∨
+          (∃ rn, X = ArmInstr.cbnz rn lbl) ∨
+          (∃ c, X = ArmInstr.bCond c lbl) := hXForm
+      exact verifiedGenInstr_branch_target_bounded r.layout r.pcMap p[tac_pc]
+        r.haltS r.divS r.boundsS p.arrayDecls (verifiedBoundsSafe p tac_pc)
+        hGenInstr hRC hII
+        hPcBound hHaltBound hDivBound X hXInBlock lbl hLblBranch
   · -- X in haltSaveBlock suffix
     rw [spec.haltSaveBlock_eq] at hInHalt
     exact close_nb (genHaltSave_no_branches _ _ _ X hInHalt)
@@ -4121,44 +4101,12 @@ theorem arm_behavior_exhaustive
       rw [hPc_eq]
       exact bodyFlat_branch_target_bounded spec hBranch s.pc lbl hBrForm
 
-/-- **Source-side exhaustion**, derived from `arm_behavior_exhaustive` plus the
-    four backward theorems.  For any well-formed source program that compiles
-    successfully, `prog.run` lands in one of four bins: clean halt, div-by-zero,
-    out-of-bounds, or fuel-exhausted at every fuel.  This is the source dual
-    of `arm_behavior_exhaustive`. -/
-theorem program_run_exhaustive
-    (prog : Program) (htcs : prog.wellFormed = true)
-    (passes : List (String × (Prog → ECertificate)))
-    {r : VerifiedAsmResult}
-    (hGen : verifiedGenerateAsm prog.tyCtx
-      (applyPasses prog.tyCtx passes prog.compileToTAC) = .ok r) :
-    (∃ fuel σ_src am_src, prog.run fuel = .halts σ_src am_src) ∨
-    (∃ fuel, prog.run fuel = .divByZero) ∨
-    (∃ fuel, prog.run fuel = .outOfBounds) ∨
-    (∀ fuel, prog.run fuel = .outOfFuel) := by
-  rcases arm_behavior_exhaustive prog htcs passes hGen with
-    ⟨s, hArm, hPC⟩ | ⟨s, hArm, hPC⟩ | ⟨s, hArm, hPC⟩ | hDiv
-  · obtain ⟨fuel, σ_src, am_src, hrun, _⟩ :=
-      arm_halts_implies_program_halts prog htcs passes hGen hArm hPC
-    exact Or.inl ⟨fuel, σ_src, am_src, hrun⟩
-  · obtain ⟨fuel, hrun⟩ :=
-      arm_div_implies_program_unsafe_div prog htcs passes hGen hArm hPC
-    exact Or.inr (Or.inl ⟨fuel, hrun⟩)
-  · obtain ⟨fuel, hrun⟩ :=
-      arm_bounds_implies_program_unsafe_bounds prog htcs passes hGen hArm hPC
-    exact Or.inr (Or.inr (Or.inl ⟨fuel, hrun⟩))
-  · exact Or.inr (Or.inr (Or.inr
-      (arm_diverges_implies_program_diverges prog htcs passes hGen hDiv)))
+/-- **Every program's `run` lands in one of four bins.**
 
-/-- **AST-level exhaustion: every program's `run` lands in one of four bins.**
-
-    The disjunction follows by pigeonhole on `RunResult`'s four constructors:
-    if no fuel produces halt/div/bounds, every fuel must produce `outOfFuel`.
-    No compilation, type-checking, or even well-formedness needed — the
-    statement is purely about the total `run` function.  Compare to
-    `program_run_exhaustive` which uses well-formedness + a successful
-    codegen to route through ARM exhaustion; this version skips all that. -/
-theorem program_run_exhaustive_pure (prog : Program) :
+    Pigeonhole on `RunResult`'s four constructors: if no fuel produces
+    halt/div/bounds, every fuel produces `outOfFuel`. Needs no hypotheses;
+    it is a fact about the total `run` function, not about compilation. -/
+theorem program_run_exhaustive (prog : Program) :
     (∃ fuel σ_src am_src, prog.run fuel = .halts σ_src am_src) ∨
     (∃ fuel, prog.run fuel = .divByZero) ∨
     (∃ fuel, prog.run fuel = .outOfBounds) ∨
@@ -4177,16 +4125,6 @@ theorem program_run_exhaustive_pure (prog : Program) :
   | .divByZero => exact absurd ⟨fuel, hr⟩ h2
   | .outOfBounds => exact absurd ⟨fuel, hr⟩ h3
   | .outOfFuel => rfl
-
-/-- Wrapper for the well-formed case — included for parallelism with the
-    other `_of_wellFormed` theorems, even though the hypothesis is unused. -/
-theorem program_run_exhaustive_of_wellFormed
-    (prog : Program) (_htcs : prog.wellFormed = true) :
-    (∃ fuel σ_src am_src, prog.run fuel = .halts σ_src am_src) ∨
-    (∃ fuel, prog.run fuel = .divByZero) ∨
-    (∃ fuel, prog.run fuel = .outOfBounds) ∨
-    (∀ fuel, prog.run fuel = .outOfFuel) :=
-  program_run_exhaustive_pure prog
 
 /-- **Driver-to-theorem bridge: ARM behavior exhaustion.**
 
@@ -4217,33 +4155,15 @@ theorem compileProgramAst_arm_behavior_exhaustive
       exact arm_behavior_exhaustive prog hwf allPasses hDriver
   · simp at hDriver
 
-/-- **Driver-to-theorem bridge: source-run exhaustion.**
-
-    Driver wrapper for `program_run_exhaustive`.  If the driver returns
-    `.ok r`, then for some fuel the source `prog.run` lands in exactly one
-    of: clean halt, div-by-zero, out-of-bounds, or out-of-fuel at every
-    fuel.  Source-side dual of `compileProgramAst_arm_behavior_exhaustive`. -/
-theorem compileProgramAst_program_run_exhaustive
-    {prog : Program} {noOpt : Bool} {r : VerifiedAsmResult}
-    (hDriver : compileProgramAst prog noOpt = .ok r) :
-    (∃ fuel σ_src am_src, prog.run fuel = .halts σ_src am_src) ∨
-    (∃ fuel, prog.run fuel = .divByZero) ∨
-    (∃ fuel, prog.run fuel = .outOfBounds) ∨
-    (∀ fuel, prog.run fuel = .outOfFuel) := by
-  unfold compileProgramAst at hDriver
-  split at hDriver
-  · rename_i hwf
-    cases noOpt with
-    | true =>
-      simp at hDriver
-      exact program_run_exhaustive prog hwf
-        ([] : List (String × (Prog → ECertificate))) hDriver
-    | false =>
-      simp at hDriver
-      obtain ⟨allPasses, heq⟩ :=
-        applyStandardPipelineFixpoint_eq_applyPasses prog.tyCtx prog.compileToTAC
-      rw [heq] at hDriver
-      exact program_run_exhaustive prog hwf allPasses hDriver
-  · simp at hDriver
+-- Build-time axiom gate on the top-level theorems (see `AxiomCheck.lean`).
+#assert_pipeline_axioms compileProgramAst_arm_halts_implies_program_halts
+#assert_pipeline_axioms compileProgramAst_arm_div_implies_program_unsafe_div
+#assert_pipeline_axioms compileProgramAst_arm_bounds_implies_program_unsafe_bounds
+#assert_pipeline_axioms compileProgramAst_arm_diverges_implies_program_diverges
+#assert_pipeline_axioms compileProgramAst_arm_behavior_exhaustive
+#assert_pipeline_axioms compileProgramAst_total
+#assert_pipeline_axioms compileProgramAst_correctness
+#assert_pipeline_axioms exec_checker_correct
+#assert_pipeline_axioms exec_checker_total
 
 end Phase6Main

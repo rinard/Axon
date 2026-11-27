@@ -730,11 +730,6 @@ theorem execSymbolic_sound (ss : SymStore) (sam : SymArrayMem) (instr : TAC)
       rw [ha, hb, hc]
     · rw [ssGet_ssSet_other _ _ _ _ hvd, hrepr]
       exact (Store.update_other σ dest v _ hvd).symm
-  | print _ _ =>
-    simp only [execSymbolic]
-    have := step_det _ (Step.print hinstr)
-    have hσ' : σ' = σ := (Cfg.run.inj this).2.1.symm
-    rw [hσ']; exact hrepr v
   | printInt _ =>
     simp only [execSymbolic]
     have := step_det _ (Step.printInt hinstr)
@@ -973,7 +968,6 @@ theorem step_run_instr {p : Prog} {pc pc' : Label} {σ σ' : Store} {am am' : Ar
   | intToFloat h _ => exact ⟨_, h⟩
   | floatToInt h _ => exact ⟨_, h⟩
   | floatUnary h _ => exact ⟨_, h⟩
-  | print h => exact ⟨_, h⟩
   | printInt h => exact ⟨_, h⟩
   | printBool h => exact ⟨_, h⟩
   | printFloat h => exact ⟨_, h⟩
@@ -1001,7 +995,6 @@ theorem step_successor {p : Prog} {pc pc' : Label} {σ σ' : Store} {am am' : Ar
   | intToFloat h _ => have := instr_eq h; subst this; simp [TAC.successors]
   | floatToInt h _ => have := instr_eq h; subst this; simp [TAC.successors]
   | floatUnary h _ => have := instr_eq h; subst this; simp [TAC.successors]
-  | print h => have := instr_eq h; subst this; simp [TAC.successors]
   | printInt h => have := instr_eq h; subst this; simp [TAC.successors]
   | printBool h => have := instr_eq h; subst this; simp [TAC.successors]
   | printFloat h => have := instr_eq h; subst this; simp [TAC.successors]
@@ -1092,7 +1085,6 @@ private def instrDests (instr : TAC) : List Var :=
   | .fternop x _ a b c => [x, a, b, c]
   | .arrLoad x _ idx _ => [x, idx]
   | .arrStore _ idx val _ => [idx, val]
-  | .print _ vs   => vs
   | .ifgoto b _    => b.vars
   | _              => []
 
@@ -1173,7 +1165,6 @@ private theorem execSymbolic_preserves_var (ss : SymStore) (sam : SymArrayMem)
   | arrLoad x _ idx _ =>
     simp [instrDests] at hv; simp only [execSymbolic]; exact ssGet_ssSet_other ss x v _ hv.1
   | arrStore _ _ _ _ => rfl
-  | print _ _ => rfl
   | printInt _ => rfl
   | printBool _ => rfl
   | printFloat _ => rfl
@@ -1803,12 +1794,6 @@ private theorem execPath_sound_gen (orig : Prog) (ss : SymStore) (sam : SymArray
                 rw [hsrc]
               · rw [ssGet_ssSet_other _ _ _ _ hvd, hrepr]
                 exact (Store.update_other σ x v _ hvd).symm), hinv, hsamCoh, hsamTyped⟩
-          | print _ _ =>
-            simp [computeNextPC] at hnext_opt
-            rw [hnext_opt.symm]
-            exact ⟨σ, am, Step.print horig_opt,
-              (fun v => by simp only [execSymbolic]; exact hrepr v),
-              hinv, hsamCoh, hsamTyped⟩
           | printInt _ =>
             simp [computeNextPC] at hnext_opt
             rw [hnext_opt.symm]
@@ -2211,7 +2196,6 @@ private theorem branchInfo_of_step {prog : Prog} {pc pc' : Label} {σ σ' : Stor
       | intToFloat h _ => exact absurd (hinstr.symm.trans h) (by simp)
       | floatToInt h _ => exact absurd (hinstr.symm.trans h) (by simp)
       | floatUnary h _ => exact absurd (hinstr.symm.trans h) (by simp)
-      | print h => exact absurd (hinstr.symm.trans h) (by simp)
       | printInt h => exact absurd (hinstr.symm.trans h) (by simp)
       | printBool h => exact absurd (hinstr.symm.trans h) (by simp)
       | printFloat h => exact absurd (hinstr.symm.trans h) (by simp)
@@ -2652,7 +2636,6 @@ private theorem branchInfo_of_step_with_rel {prog : Prog} {pc pc' : Label} {σ_t
         | intToFloat h _ => exact absurd (hinstr.symm.trans h) (by simp)
         | floatToInt h _ => exact absurd (hinstr.symm.trans h) (by simp)
         | floatUnary h _ => exact absurd (hinstr.symm.trans h) (by simp)
-        | print h => exact absurd (hinstr.symm.trans h) (by simp)
         | printInt h => exact absurd (hinstr.symm.trans h) (by simp)
         | printBool h => exact absurd (hinstr.symm.trans h) (by simp)
         | printFloat h => exact absurd (hinstr.symm.trans h) (by simp)
@@ -3390,8 +3373,6 @@ private theorem step_target_eq_computeNextPC {p : Prog} {pc pc' : Label}
                       simp only [computeNextPC, Option.some.injEq] at hcn; omega
   | fternop h _ _ _ => rw [hinstr] at h; injection h with he; subst he
                        simp only [computeNextPC, Option.some.injEq] at hcn; omega
-  | print h => rw [hinstr] at h; injection h with he; subst he
-               simp only [computeNextPC, Option.some.injEq] at hcn; omega
   | printInt h => rw [hinstr] at h; injection h with he; subst he
                   simp only [computeNextPC, Option.some.injEq] at hcn; omega
   | printBool h => rw [hinstr] at h; injection h with he; subst he
@@ -3723,7 +3704,6 @@ theorem checkDivPreservationExec_sound (dc : ECertificate)
         | intToFloat => simp at hpc
         | floatToInt => simp at hpc
         | floatUnary => simp at hpc
-        | print => simp at hpc
         | printInt => simp at hpc
         | printBool => simp at hpc
         | printFloat => simp at hpc
@@ -4013,8 +3993,8 @@ theorem exec_checker_correct
     ∃ b', program_behavior dc.orig σ₀ b' ∧
       match b, b' with
       | .halts σ_t, .halts σ_o =>
-          (∃ am_f, (∃ am, haltsWithResult dc.orig 0 σ₀ σ_o am am_f) ∧
-            (∃ am, haltsWithResult dc.trans 0 σ₀ σ_t am am_f)) ∧
+          (∃ am_f, haltsWithResult dc.orig 0 σ₀ σ_o ArrayMem.init am_f ∧
+            haltsWithResult dc.trans 0 σ₀ σ_t ArrayMem.init am_f) ∧
           ∀ v ∈ dc.observable, σ_t v = σ_o v
       | .errorDiv _, .errorDiv _ => True
       | .errorBounds _, .errorBounds _ => True
@@ -4024,26 +4004,22 @@ theorem exec_checker_correct
   have hvalid := soundness_bridge dc h
   cases b with
   | halts σ_t' =>
-    obtain ⟨am₀, am', htrans'⟩ := htrans
-    have hsound := soundness_halt
-      (toPCertificate dc) hvalid σ₀ σ_t' hts₀ (am₀ := am₀) ⟨am', htrans'⟩
-    obtain ⟨σ_o', am_f, hconj⟩ := hsound
-    have ho := hconj.1
-    have ht := hconj.2.1
-    have hobs := hconj.2.2
-    exact ⟨.halts σ_o', ⟨am₀, am_f, ho⟩, ⟨am_f, ⟨am₀, ho⟩, am₀, ht⟩, hobs⟩
+    obtain ⟨am', htrans'⟩ := htrans
+    obtain ⟨σ_o', am_f, ho, ht, hobs⟩ :=
+      soundness_halt (toPCertificate dc) hvalid σ₀ σ_t' hts₀ ⟨am', htrans'⟩
+    exact ⟨.halts σ_o', ⟨am_f, ho⟩, ⟨am_f, ho, ht⟩, hobs⟩
   | errorDiv σ_e =>
-    obtain ⟨am₀, am_e, hreach⟩ := htrans
+    obtain ⟨am_e, hreach⟩ := htrans
     obtain ⟨σ_o, am_o', ho⟩ := errorDiv_preservation
       (toPCertificate dc) hvalid σ₀ hts₀ hreach
-    exact ⟨.errorDiv σ_o, ⟨am₀, am_o', ho⟩, trivial⟩
+    exact ⟨.errorDiv σ_o, ⟨am_o', ho⟩, trivial⟩
   | errorBounds σ_e =>
-    obtain ⟨am₀, am_e, hreach⟩ := htrans
+    obtain ⟨am_e, hreach⟩ := htrans
     obtain ⟨σ_o, am_o', ho⟩ := errorBounds_preservation
       (toPCertificate dc) hvalid σ₀ hts₀ hreach
-    exact ⟨.errorBounds σ_o, ⟨am₀, am_o', ho⟩, trivial⟩
+    exact ⟨.errorBounds σ_o, ⟨am_o', ho⟩, trivial⟩
   | typeErrors σ_e =>
-    obtain ⟨am₀, am_e, hreach⟩ := htrans
+    obtain ⟨am_e, hreach⟩ := htrans
     exact absurd hreach (type_safety hvalid.well_typed_trans hts₀ hvalid.step_closed)
   | diverges =>
     obtain ⟨f, hinf, hf0⟩ := htrans
@@ -4060,8 +4036,8 @@ theorem exec_checker_total
       ∃ b', program_behavior dc.orig σ₀ b' ∧
         match b, b' with
         | .halts σ_t, .halts σ_o =>
-            (∃ am_f, (∃ am, haltsWithResult dc.orig 0 σ₀ σ_o am am_f) ∧
-              (∃ am, haltsWithResult dc.trans 0 σ₀ σ_t am am_f)) ∧
+            (∃ am_f, haltsWithResult dc.orig 0 σ₀ σ_o ArrayMem.init am_f ∧
+              haltsWithResult dc.trans 0 σ₀ σ_t ArrayMem.init am_f) ∧
             ∀ v ∈ dc.observable, σ_t v = σ_o v
         | .errorDiv _, .errorDiv _ => True
         | .errorBounds _, .errorBounds _ => True
@@ -4072,23 +4048,22 @@ theorem exec_checker_total
   have hvalid := soundness_bridge dc h
   cases b with
   | halts σ_t =>
-    obtain ⟨am₀, am', hb'⟩ := hb
-    have hsound := soundness_halt (toPCertificate dc) hvalid σ₀ σ_t hts₀ (am₀ := am₀) ⟨am', hb'⟩
-    obtain ⟨σ_o', am_f, hconj⟩ := hsound
-    have ho := hconj.1; have ht := hconj.2.1; have hobs := hconj.2.2
-    exact ⟨.halts σ_t, ⟨am₀, am', hb'⟩, .halts σ_o', ⟨am₀, am_f, ho⟩, ⟨am_f, ⟨am₀, ho⟩, am₀, ht⟩, hobs⟩
+    obtain ⟨am', hb'⟩ := hb
+    obtain ⟨σ_o', am_f, ho, ht, hobs⟩ :=
+      soundness_halt (toPCertificate dc) hvalid σ₀ σ_t hts₀ ⟨am', hb'⟩
+    exact ⟨.halts σ_t, ⟨am', hb'⟩, .halts σ_o', ⟨am_f, ho⟩, ⟨am_f, ho, ht⟩, hobs⟩
   | errorDiv σ_e =>
-    obtain ⟨am₀, am_e, hreach⟩ := hb
+    obtain ⟨am_e, hreach⟩ := hb
     obtain ⟨σ_o, am_o', ho⟩ := errorDiv_preservation
       (toPCertificate dc) hvalid σ₀ hts₀ hreach
-    exact ⟨.errorDiv σ_e, ⟨am₀, am_e, hreach⟩, .errorDiv σ_o, ⟨am₀, am_o', ho⟩, trivial⟩
+    exact ⟨.errorDiv σ_e, ⟨am_e, hreach⟩, .errorDiv σ_o, ⟨am_o', ho⟩, trivial⟩
   | errorBounds σ_e =>
-    obtain ⟨am₀, am_e, hreach⟩ := hb
+    obtain ⟨am_e, hreach⟩ := hb
     obtain ⟨σ_o, am_o', ho⟩ := errorBounds_preservation
       (toPCertificate dc) hvalid σ₀ hts₀ hreach
-    exact ⟨.errorBounds σ_e, ⟨am₀, am_e, hreach⟩, .errorBounds σ_o, ⟨am₀, am_o', ho⟩, trivial⟩
+    exact ⟨.errorBounds σ_e, ⟨am_e, hreach⟩, .errorBounds σ_o, ⟨am_o', ho⟩, trivial⟩
   | typeErrors σ_e =>
-    obtain ⟨am₀, am_e, hreach⟩ := hb
+    obtain ⟨am_e, hreach⟩ := hb
     exact absurd hreach (type_safety hvalid.well_typed_trans hts₀ hvalid.step_closed)
   | diverges =>
     obtain ⟨f, hinf, hf0⟩ := hb

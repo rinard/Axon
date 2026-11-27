@@ -68,7 +68,6 @@ inductive Stmt where
   | label    : String → Stmt                      -- label declaration (goto target)
   | goto     : String → Stmt                      -- unconditional jump
   | ifgoto   : SBool → String → Stmt             -- conditional jump
-  | print      : String → List SExpr → Stmt        -- print fmt_string [args]
   | printInt    : SExpr → Stmt                     -- printInt(e): bl _printInt with int e in x0
   | printBool   : SBool → Stmt                     -- printBool(b): bl _printBool with bool b in x0
   | printFloat  : SExpr → Stmt                     -- printFloat(e): bl _printFloat with float e in d0
@@ -234,8 +233,9 @@ def Stmt.interp (fuel : Nat) (σ : Store) (am : ArrayMem)
   | .goto _ => some (σ, am)   -- no-op at statement level; goto resolved at compilation
   | .ifgoto b _ =>
     if b.isSafe σ am decls then some (σ, am) else none
-  | .print _ args =>
-    if args.all (·.isSafe σ am decls) then some (σ, am) else none
+  -- Prints: output is not modeled, so it is outside the verified guarantee (a known
+  -- limitation). A print only evaluates its argument; the theorems cover final
+  -- state and outcome, not output.
   | .printInt e =>
     if e.isSafe σ am decls then some (σ, am) else none
   | .printBool b =>
@@ -491,11 +491,6 @@ def exprCodeLen : SExpr → Nat
   | .arrRead _ idx | .farrRead _ idx => exprCodeLen idx + 1
   | .intToFloat e | .floatToInt e | .floatUnary _ e => exprCodeLen e + 1
 
-/-- Compute total code length for a list of compiled expressions. -/
-def exprsCodeLen : List SExpr → Nat
-  | [] => 0
-  | e :: rest => exprCodeLen e + exprsCodeLen rest
-
 /-- Compute code length of a compiled boolean expression (offset-independent). -/
 def boolCodeLen : SBool → Nat
   | .lit _ | .bvar _ => 0
@@ -532,7 +527,6 @@ def stmtCodeLen : Stmt → Nat
   | .label _ => 0    -- labels emit no code
   | .goto _ => 1     -- single goto instruction
   | .ifgoto b _ => boolCodeLen b + 1  -- condition code + ifgoto
-  | .print _ args => exprsCodeLen args + 1
   | .printInt e => exprCodeLen e + 1
   | .printBool b => boolCodeLen b + 5  -- 4 conv instrs (ifgoto+const+goto+const) + printBool
   | .printFloat e => exprCodeLen e + 1
@@ -551,15 +545,6 @@ def collectLabels : Stmt → Nat → List (String × Nat)
     let bodyStart := offset + boolCodeLen b + 1
     collectLabels body bodyStart
   | _, _ => []
-
-/-- Compile a list of expressions (for print arguments).
-    Returns (code, vars, next temp index). -/
-def compileExprs : List SExpr → Nat → Nat → List TAC × List Var × Nat
-  | [], _, nextTmp => ([], [], nextTmp)
-  | e :: rest, offset, nextTmp =>
-    let (codeE, ve, tmp1) := compileExpr e offset nextTmp
-    let (codeRest, vsRest, tmp2) := compileExprs rest (offset + codeE.length) tmp1
-    (codeE ++ codeRest, ve :: vsRest, tmp2)
 
 /-- Compile a statement. Returns (code, next temp index).
     Jump targets are pre-computed from code lengths.
@@ -651,9 +636,6 @@ def compileStmt (s : Stmt) (offset nextTmp : Nat)
     let (codeB, be, tmpB) := compileBool b offset nextTmp
     let target := (labels.lookup lbl).getD 0
     (codeB ++ [.ifgoto be target], tmpB)
-  | .print fmt args =>
-    let (allCode, allVars, tmp') := compileExprs args offset nextTmp
-    (allCode ++ [.print fmt allVars], tmp')
   | .printInt e =>
     let (codeE, ve, tmp1) := compileExpr e offset nextTmp
     (codeE ++ [.printInt ve], tmp1)
@@ -753,7 +735,6 @@ def Stmt.toString : Stmt → String
   | .label lbl => s!"{lbl}:"
   | .goto lbl => s!"goto {lbl}"
   | .ifgoto b lbl => s!"if {b.toString} goto {lbl}"
-  | .print fmt args => s!"print \"{escapeStringLit fmt}\", {", ".intercalate (args.map SExpr.toString)}"
   | .printInt e => s!"printInt({e.toString})"
   | .printBool b => s!"printBool({b.toString})"
   | .printFloat e => s!"printFloat({e.toString})"
@@ -908,7 +889,6 @@ def checkStmt (lookup : Var → Option VarTy) (arrayDecls : List (ArrayName × N
   | .label _ => true
   | .goto _ => true
   | .ifgoto b _ => checkSBool lookup arrayDecls b
-  | .print _ args => args.all fun e => checkSExpr lookup arrayDecls e || checkFExpr lookup arrayDecls e
   | .printInt e => checkSExpr lookup arrayDecls e
   | .printBool b => checkSBool lookup arrayDecls b
   | .printFloat e => checkFExpr lookup arrayDecls e
@@ -956,18 +936,24 @@ def Stmt.noReservedVars : Stmt → Bool
       SBool.noReservedVars b && Stmt.noReservedVars s1 && Stmt.noReservedVars s2
   | .loop b body => SBool.noReservedVars b && Stmt.noReservedVars body
   | .ifgoto b _ => SBool.noReservedVars b
-  | .print _ args => args.all SExpr.noReservedVars
   | .printInt e => SExpr.noReservedVars e
   | .printBool b => SBool.noReservedVars b
   | .printFloat e => SExpr.noReservedVars e
   | .printString _ => true
 
-/-- Well-formedness check: typeCheck + no goto/ifgoto + no reserved names (in decls and body).
+/-- Array declarations have distinct names and sizes in `[1, 2^61)`, so an array's
+    byte size (8 bytes per element) stays below 2^64 and `arraySizeBv` does not wrap. -/
+def checkArrayDecls (prog : Program) : Bool :=
+  noDups (prog.arrayDecls.map (·.1)) &&
+  prog.arrayDecls.all fun (_, n, _) => 0 < n && n < 2 ^ 61
+
+/-- Well-formedness check: typeCheck + no goto/ifgoto + no reserved names (in decls and body)
+    + valid array declarations.
     Used by compiler correctness proofs which require structured control flow
     and guarantee that `__ir`/`__br`/`__fr` register names are compiler-generated. -/
 def wellFormed (prog : Program) : Bool :=
   prog.typeCheck && prog.body.checkNoGoto && prog.checkNoReservedNames &&
-  Stmt.noReservedVars prog.body
+  Stmt.noReservedVars prog.body && prog.checkArrayDecls
 
 -- ============================================================
 -- § 5b. Compilation
@@ -1110,7 +1096,7 @@ theorem initStore_typedStore (prog : Program)
 /-- wellFormed implies typeCheck. -/
 theorem wellFormed_typeCheck (prog : Program) (h : prog.wellFormed = true) :
     prog.typeCheck = true := by
-  unfold wellFormed at h; simp only [Bool.and_eq_true] at h; exact h.1.1.1
+  unfold wellFormed at h; simp only [Bool.and_eq_true] at h; exact h.1.1.1.1
 
 /-- Extract noDups from typeCheck (public, so other files can use it). -/
 theorem typeCheck_noDups (prog : Program) (h : prog.typeCheck = true) :
@@ -1596,27 +1582,6 @@ theorem compileExpr_float_wt (prog : Program)
     ∧ prog.tyCtx (compileExpr e offset nextTmp).2.1 = .float :=
   compileExpr_typed_wt prog hnt e .float hchk offset nextTmp
 
-theorem compileExprs_wt (prog : Program)
-    (hnt : Program.noTmpDecls prog.decls = true)
-    (args : List SExpr) (offset nextTmp : Nat)
-    (hchk : (args.all fun e =>
-      Program.checkSExpr prog.lookupTy prog.arrayDecls e ||
-      Program.checkFExpr prog.lookupTy prog.arrayDecls e) = true) :
-    AllWTI prog.tyCtx prog.arrayDecls (compileExprs args offset nextTmp).1 := by
-  induction args generalizing offset nextTmp with
-  | nil => exact allWTI_nil' _ _
-  | cons e rest ih =>
-    simp only [compileExprs]
-    simp only [List.all_cons, Bool.and_eq_true] at hchk
-    obtain ⟨he, hrest⟩ := hchk
-    simp only [Bool.or_eq_true] at he
-    have he_wt : AllWTI prog.tyCtx prog.arrayDecls (compileExpr e offset nextTmp).1 :=
-      match he with
-      | .inl h => (compileExpr_wt prog hnt e h offset nextTmp).1
-      | .inr h => (compileExpr_float_wt prog hnt e h offset nextTmp).1
-    exact allWTI_append' he_wt (ih (offset + (compileExpr e offset nextTmp).1.length)
-      (compileExpr e offset nextTmp).2.2 hrest)
-
 -- compileBool produces well-typed instructions and a WellTypedBoolExpr
 theorem compileBool_wt (prog : Program)
     (hnt : Program.noTmpDecls prog.decls = true)
@@ -1889,10 +1854,6 @@ theorem compileStmt_wt (prog : Program)
     simp only [compileStmt]
     have ⟨hb_wt, hb_ty⟩ := compileBool_wt prog hnt b hchk offset nextTmp
     exact allWTI_append' hb_wt (allWTI_one (.ifgoto hb_ty))
-  | print fmt args =>
-    simp only [Program.checkStmt] at hchk
-    simp only [compileStmt]
-    exact allWTI_append' (compileExprs_wt prog hnt args offset nextTmp hchk) (allWTI_one .print)
   | printInt e =>
     simp only [Program.checkStmt] at hchk
     simp only [compileStmt]
@@ -2061,7 +2022,7 @@ def IsSeqInstr (instr : TAC) : Prop :=
   | .const _ _ | .copy _ _ | .binop _ _ _ _ | .boolop _ _
   | .arrLoad _ _ _ _ | .arrStore _ _ _ _
   | .fbinop _ _ _ _ | .intToFloat _ _ | .floatToInt _ _ | .floatUnary _ _ _
-  | .print _ _ | .printInt _ | .printBool _ | .printFloat _ | .printString _ => True
+  | .printInt _ | .printBool _ | .printFloat _ | .printString _ => True
   | _ => False
 
 theorem AllJumpsLe_of_allSeq {code : List TAC}
@@ -2176,34 +2137,11 @@ theorem initCode_allSeq (decls : List (Var × VarTy)) :
   intro instr hmem; simp only [initCode, List.mem_map] at hmem
   obtain ⟨⟨_, ty⟩, _, rfl⟩ := hmem; cases ty <;> trivial
 
-theorem compileExprs_allSeq (args : List SExpr) (offset nextTmp : Nat) :
-    ∀ instr, instr ∈ (compileExprs args offset nextTmp).1 → IsSeqInstr instr := by
-  induction args generalizing offset nextTmp with
-  | nil => intro _ hmem; simp [compileExprs] at hmem
-  | cons e rest ih =>
-    intro instr hmem
-    simp only [compileExprs, List.mem_append] at hmem
-    rcases hmem with he | hrest
-    · exact compileExpr_allSeq e _ _ instr he
-    · exact ih _ _ instr hrest
-
 /-- compileExpr output has simple ops (it never emits boolop/ifgoto). -/
 private theorem compileExpr_hasSimpleOps_mem (e : SExpr) (offset nextTmp : Nat) :
     ∀ instr ∈ (compileExpr e offset nextTmp).1, instr.hasSimpleOps = true := by
   intro instr hmem
   exact List.all_eq_true.mp (compileExpr_simpleOps e offset nextTmp) instr hmem
-
-/-- compileExprs output has simple ops. -/
-private theorem compileExprs_hasSimpleOps_mem (args : List SExpr) (offset nextTmp : Nat) :
-    ∀ instr ∈ (compileExprs args offset nextTmp).1, instr.hasSimpleOps = true := by
-  induction args generalizing offset nextTmp with
-  | nil => intro _ hmem; simp [compileExprs] at hmem
-  | cons e rest ih =>
-    intro instr hmem
-    simp only [compileExprs, List.mem_append] at hmem
-    rcases hmem with he | hrest
-    · exact compileExpr_hasSimpleOps_mem e _ _ instr he
-    · exact ih _ _ instr hrest
 
 /-- compileBool output has simple ops (bridge from Prop form to Bool). -/
 private theorem compileBool_hasSimpleOps_mem (b : SBool) (offset nextTmp : Nat) :
@@ -2370,11 +2308,6 @@ theorem compileStmt_code_simpleOps (s : Stmt) (offset nextTmp : Nat)
     · have := compileBool_hasSimpleOps_mem b offset nextTmp instr
       simp [hcb] at this; exact this hb
     · simp [TAC.hasSimpleOps, hbe]
-  | print _ args =>
-    intro instr hmem; simp [compileStmt, List.mem_append] at hmem
-    rcases hmem with he | rfl
-    · exact compileExprs_hasSimpleOps_mem args _ _ instr he
-    · rfl
   | printInt e =>
     intro instr hmem; simp [compileStmt, List.mem_append] at hmem
     rcases hmem with he | rfl
@@ -2440,14 +2373,6 @@ theorem compileExpr_length (e : SExpr) (offset nextTmp : Nat) :
     simp [compileExpr, exprCodeLen, List.length_append, ih]
   | floatUnary op e ih =>
     simp [compileExpr, exprCodeLen, List.length_append, ih]
-
-theorem compileExprs_length (args : List SExpr) (offset nextTmp : Nat) :
-    (compileExprs args offset nextTmp).1.length = exprsCodeLen args := by
-  induction args generalizing offset nextTmp with
-  | nil => simp [compileExprs, exprsCodeLen]
-  | cons e rest ih =>
-    simp only [compileExprs, exprsCodeLen, List.length_append]
-    rw [compileExpr_length, ih]
 
 theorem compileBool_length (b : SBool) (offset nextTmp : Nat) :
     (compileBool b offset nextTmp).1.length = boolCodeLen b := by
@@ -2515,9 +2440,6 @@ theorem compileStmt_length (s : Stmt) (offset nextTmp : Nat)
   | goto _ => simp [compileStmt, stmtCodeLen]
   | ifgoto b _ =>
     simp [compileStmt, stmtCodeLen, List.length_append, compileBool_length]
-  | print fmt args =>
-    simp only [compileStmt, stmtCodeLen, List.length_append, List.length_cons, List.length_nil]
-    rw [compileExprs_length]
   | printInt e =>
     simp [compileStmt, stmtCodeLen, List.length_append, compileExpr_length]
   | printBool b =>
@@ -2556,7 +2478,7 @@ theorem collectLabels_allLabelsLe (s : Stmt) (offset : Nat) :
     simp only [stmtCodeLen]
     have := ih (offset + boolCodeLen b + 1) k v hmem; omega
   | skip | assign _ _ | bassign _ _ | arrWrite _ _ _ | barrWrite _ _ _
-  | fassign _ _ | farrWrite _ _ _ | goto _ | ifgoto _ _ | print _ _
+  | fassign _ _ | farrWrite _ _ _ | goto _ | ifgoto _ _
   | printInt _ | printBool _ | printFloat _ | printString _ =>
     intro k v hmem; simp [collectLabels] at hmem
 
@@ -2731,12 +2653,6 @@ theorem compileStmt_allJumpsLe (s : Stmt) (offset nextTmp : Nat)
     exact AllJumpsLe_append
       (AllJumpsLe_mono (compileBool_allJumpsLe b offset nextTmp _ (Nat.le_refl _)) (by omega))
       (AllJumpsLe_single_ifgoto (Nat.le_trans (AllLabelsLe_lookup hlabels lbl) (by omega)))
-  | print fmt args =>
-    exact AllJumpsLe_of_allSeq (by
-      intro instr hmem; simp [compileStmt, List.mem_append] at hmem
-      rcases hmem with he | rfl
-      · exact compileExprs_allSeq args _ _ instr he
-      · trivial)
   | printInt e =>
     exact AllJumpsLe_of_allSeq (by
       intro instr hmem; simp [compileStmt, List.mem_append] at hmem
@@ -2798,7 +2714,7 @@ private theorem stepClosed_of_allJumpsLe {code : List TAC} {p : Prog}
       | arrLoad _ _ _ _ | arrStore _ _ _ _ =>
         simp [TAC.successors] at hmem; omega
       | fbinop _ _ _ _ | intToFloat _ _ | floatToInt _ _ | floatUnary _ _ _
-      | fternop _ _ _ _ _ | print _ _ | printInt _ | printBool _ | printFloat _ | printString _ =>
+      | fternop _ _ _ _ _ | printInt _ | printBool _ | printFloat _ | printString _ =>
         simp [TAC.successors] at hmem; omega
       | goto l => simp [TAC.successors] at hmem; subst hmem; exact Nat.lt_of_le_of_lt hj (by omega)
       | ifgoto _ l =>

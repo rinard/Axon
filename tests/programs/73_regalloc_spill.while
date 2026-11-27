@@ -64,4 +64,26 @@ while (i < 2) {
   v := v + 1;
   w := w + 1;
   i := i + 1
-}
+};
+printString("a = "); printInt(a); printString("\n");
+printString("b = "); printInt(b); printString("\n");
+printString("c = "); printInt(c); printString("\n");
+printString("d = "); printInt(d); printString("\n");
+printString("e = "); printInt(e); printString("\n");
+printString("f = "); printInt(f); printString("\n");
+printString("g = "); printInt(g); printString("\n");
+printString("h = "); printInt(h); printString("\n");
+printString("j = "); printInt(j); printString("\n");
+printString("k = "); printInt(k); printString("\n");
+printString("l = "); printInt(l); printString("\n");
+printString("m = "); printInt(m); printString("\n");
+printString("n = "); printInt(n); printString("\n");
+printString("p = "); printInt(p); printString("\n");
+printString("q = "); printInt(q); printString("\n");
+printString("s = "); printInt(s); printString("\n");
+printString("t = "); printInt(t); printString("\n");
+printString("u = "); printInt(u); printString("\n");
+printString("v = "); printInt(v); printString("\n");
+printString("w = "); printInt(w); printString("\n");
+printString("r = "); printInt(r); printString("\n");
+printString("i = "); printInt(i); printString("\n")

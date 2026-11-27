@@ -208,7 +208,6 @@ def transformInstr (cm : CopyMap) (instr : TAC) : TAC :=
   | .printInt v           => .printInt (r v)
   | .printBool v          => .printBool (r v)
   | .printFloat v         => .printFloat (r v)
-  | .print fmt vs         => .print fmt (vs.map r)
   | other                 => other  -- .const, .halt, .goto, .printString
 
 def transformProg (prog : Prog) (states : Array (Option CopyMap)) : Prog :=

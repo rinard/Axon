@@ -8,4 +8,6 @@ if (x < 10) {
   } else {
     r := 3
   }
-}
+};
+printString("x = "); printInt(x); printString("\n");
+printString("r = "); printInt(r); printString("\n")

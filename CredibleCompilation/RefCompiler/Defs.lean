@@ -186,7 +186,6 @@ def Stmt.intSafe (fuel : Nat) (σ : Store) (am : ArrayMem) (decls : List (ArrayN
   | .label _ => True
   | .goto _ => True
   | .ifgoto b _ => ∀ v ∈ b.exprFreeVars, ∃ n, σ v = .int n
-  | .print _ args => ∀ e ∈ args, ∀ v ∈ e.freeVars, ∃ n, σ v = .int n
   | .printInt e => ∀ v ∈ e.freeVars, ∃ n, σ v = .int n
   | .printBool b => ∀ v ∈ b.exprFreeVars, ∃ n, σ v = .int n
   | .printFloat e => ∀ v ∈ e.freeVars, ∃ n, σ v = .int n
@@ -370,12 +369,6 @@ theorem FragExec.single_boolop {p : Prog} {pc : Nat} {σ : Store} {am : ArrayMem
     (h : p[pc]? = some (.boolop x be)) :
     FragExec p pc σ (pc + 1) (σ[x ↦ .bool (be.eval σ am)]) am am :=
   Steps.single (Step.boolop h)
-
-theorem FragExec.single_print {p : Prog} {pc : Nat} {σ : Store} {am : ArrayMem}
-    {fmt : String} {vs : List Var}
-    (h : p[pc]? = some (.print fmt vs)) :
-    FragExec p pc σ (pc + 1) σ am am :=
-  Steps.single (Step.print h)
 
 theorem FragExec.single_printInt {p : Prog} {pc : Nat} {σ : Store} {am : ArrayMem}
     {v : Var} (h : p[pc]? = some (.printInt v)) :

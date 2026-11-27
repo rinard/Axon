@@ -2,4 +2,8 @@ var a : float, b : float, c : float, r : float;
 a := 1.5;
 b := 2.5;
 c := a + b;
-r := c * a
+r := c * a;
+printString("a = "); printFloat(a); printString("\n");
+printString("b = "); printFloat(b); printString("\n");
+printString("c = "); printFloat(c); printString("\n");
+printString("r = "); printFloat(r); printString("\n")

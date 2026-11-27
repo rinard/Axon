@@ -33,7 +33,7 @@ Rejects programs that don't type-check.
 - Variables are stored on the stack, indexed by a string→offset map.
 - Integers are 64-bit signed (x registers).
 - Booleans are stored as 0/1 in 64-bit slots.
-- Observable variables are printed at halt via `_printf`.
+- Observable variables are spilled to their stack slots at halt.
 - Division by zero calls `_exit(1)`.
 -/
 
@@ -111,22 +111,6 @@ private def slotAccess (verb reg : String) (off : Nat) : List String :=
   else
     [s!"  ldr x16, ={off}", s!"  {verb} {reg}, [sp, x16]"]
 
-/-- Load/store a stack variable (used only in prologue/epilogue/printf code). -/
-private def loadVar (varMap : List (Var × Nat)) (v : Var) (reg : String) : List String :=
-  match lookupVar varMap v with
-  | some off => slotAccess "ldr" reg off
-  | none => [s!"  // ERROR: unknown variable {v}"]
-
-private def storeVar (varMap : List (Var × Nat)) (v : Var) (reg : String) : List String :=
-  match lookupVar varMap v with
-  | some off => slotAccess "str" reg off
-  | none => [s!"  // ERROR: unknown variable {v}"]
-
-private def loadVarFP (varMap : List (Var × Nat)) (v : Var) (freg : String) : List String :=
-  match lookupVar varMap v with
-  | some off => slotAccess "ldr" freg off
-  | none => [s!"  // ERROR: unknown variable {v}"]
-
 -- ============================================================
 -- § 2a. ArmInstr pretty-printer
 -- ============================================================
@@ -146,22 +130,6 @@ private def ppFReg : ArmFReg → String
   | .d4 => "d4" | .d5 => "d5" | .d6 => "d6" | .d7 => "d7"
   | .d8 => "d8" | .d9 => "d9" | .d10 => "d10" | .d11 => "d11"
   | .d12 => "d12" | .d13 => "d13" | .d14 => "d14" | .d15 => "d15"
-
-/-- Generate ARM load + store lines for one printf argument at stack offset `i*8`. -/
-private def genPrintArgLoad (tyCtx : TyCtx) (layout : VarLayout)
-    (varMap : List (Var × Nat)) (i : Nat) (v : Var) : List String :=
-  let storeInstr := "  str " ++ (if tyCtx v == .float then "d0" else "x1") ++
-    ", [sp, #" ++ toString (i * 8) ++ "]"
-  if tyCtx v == .float then
-    let loadLines := match layout v with
-      | some (.freg reg) => [s!"  fmov d0, {ppFReg reg}"]
-      | _ => loadVarFP varMap v "d0"
-    loadLines ++ [storeInstr]
-  else
-    let loadLines := match layout v with
-      | some (.ireg reg) => [s!"  mov x1, {ppReg reg}"]
-      | _ => loadVar varMap v "x1"
-    loadLines ++ [storeInstr]
 
 private def ppCond : Cond → String
   | .eq => "eq" | .ne => "ne" | .lt => "lt" | .le => "le" | .gt => "gt" | .ge => "ge"
@@ -269,7 +237,6 @@ private def ppInstr (lbl : Nat → String) (afterFcmp : Bool)
     [s!"  asr {ppReg rd}, {ppReg rn}, {ppReg rm}"]
   | .b target =>
     [s!"  b {lbl target}"]
-  | .printCall lines => lines
   | .callPrintI =>
     ["  stp x29, x30, [sp, #-16]!", "  bl _printInt", "  ldp x29, x30, [sp], #16"]
   | .callPrintB =>
@@ -385,17 +352,6 @@ def renderAsmBody (instrs : List ArmInstr) : List String :=
 -- § 2c. Call-site save/restore for caller-saved registers
 -- ============================================================
 
-/-- Is a TAC instruction a library call that clobbers caller-saved registers?
-    This includes non-native float unary ops (exp, sin, …) and fpow. -/
-def isLibCallTAC : TAC → Bool
-  | .floatUnary _ op _ => !op.isNative
-  | .fbinop _ .fpow _ _ => true
-  | .printInt _ => true
-  | .printBool _ => true
-  | .printFloat _ => true
-  | .printString _ => true
-  | _ => false
-
 /-- Generate save/restore ArmInstr lists for caller-saved registers that are live
     at a library call site. Each live variable in a caller-saved register is saved
     to its existing stack slot (from varMap) before the call and restored after.
@@ -467,11 +423,6 @@ private def removeDest (instr : TAC) (live : List Var) : List Var :=
 private def instrLength (layout : VarLayout) (arrayDecls : List (ArrayName × Nat × VarTy))
     (boundsSafe : Bool) (instr : TAC)
     (varMap : List (Var × Nat) := []) : Nat :=
-  match instr with
-  | .print _ _ =>
-    -- saves + 1 printCall + restores
-    1 + callSaveRestoreLen layout varMap
-  | _ =>
   let baseLen := match verifiedGenInstr layout (fun _ => 0) instr 0 0 0 arrayDecls boundsSafe with
     | some l => l.length
     | none => 0
@@ -810,25 +761,6 @@ private def genVerifiedCalleeSave (intRegs : List Nat) (floatRegs : List Nat)
   ) ([], [], baseOffset + intRegs.length * 8)
   (intSaves ++ floatSaves, intRestores ++ floatRestores)
 
-/-- Build the pre-computed assembly lines for a `printCall` instruction.
-    These are emitted by `ppInstr` and model the printf calling convention:
-    sub sp, arg loads, adrp/add for format string, bl _printf, add sp. -/
-private def genPrintCallLines (tyCtx : TyCtx) (layout : VarLayout)
-    (varMap : List (Var × Nat)) (pc : Nat) (fmt : String) (vs : List Var) : List String :=
-  let stackSize := max 16 (((vs.length * 8 + 15) / 16) * 16)
-  let fmtComment := fmt.foldl (fun acc c => match c with
-    | '\n' => acc ++ "\\n" | '\t' => acc ++ "\\t" | c => acc ++ c.toString) ""
-  let loadLines := (List.range vs.length).flatMap fun i =>
-    genPrintArgLoad tyCtx layout varMap i (vs.getD i "")
-  let comment := "  // print " ++ "\"" ++ fmtComment ++ "\""
-  let fmtLabel := ".Lfmt_print_" ++ toString pc
-  let subSp := "  sub sp, sp, #" ++ toString stackSize
-  let addSp := "  add sp, sp, #" ++ toString stackSize
-  let adrp := "  adrp x0, " ++ fmtLabel ++ "@PAGE"
-  let addX0 := "  add x0, x0, " ++ fmtLabel ++ "@PAGEOFF"
-  let bl := "  bl _printf"
-  comment :: subSp :: loadLines ++ [adrp, addX0, bl, addSp]
-
 /-- Step function for pass-2 body generation. For each TAC instruction,
     generates (and possibly wraps) ARM instructions, pushing onto the accumulator.
     Returns `none` if verifiedGenInstr fails; propagates `none` from previous steps. -/
@@ -837,7 +769,7 @@ private def bodyGenStep (code : Array TAC) (layout : VarLayout) (pcMap : Nat →
     (checkerOk : Bool)
     (intervals : Array (Option BoundsOpt.IMap))
     (arrayDecls : List (ArrayName × Nat × VarTy))
-    (haltS divS boundsS : Nat) (tyCtx : TyCtx)
+    (haltS divS boundsS : Nat)
     (acc : Option (Array (List ArmInstr))) (pc : Nat)
     : Option (Array (List ArmInstr)) :=
   match acc with
@@ -845,15 +777,6 @@ private def bodyGenStep (code : Array TAC) (layout : VarLayout) (pcMap : Nat →
   | some arr =>
     let instr := code.getD pc .halt
     let safe := isBoundsSafe checkerOk arrayDecls intervals pc instr
-    let isPrint := match instr with | .print _ _ => true | _ => false
-    if isPrint then
-      let (fmt, vs) := match instr with | .print f v => (f, v) | _ => ("", [])
-      let entries := genCallerSaveAll layout varMap
-      let saves := entriesToSaves entries
-      let restores := entriesToRestores entries
-      let printLines := genPrintCallLines tyCtx layout varMap pc fmt vs
-      some (arr.push (saves ++ [ArmInstr.printCall printLines] ++ restores))
-    else
     match verifiedGenInstr layout pcMap instr haltS divS boundsS arrayDecls safe with
     | none => none
     | some armInstrs =>
@@ -922,7 +845,7 @@ def verifiedGenerateAsm (tyCtx : TyCtx) (p : Prog) : Except String VerifiedAsmRe
     -- Pass 2: generate instructions with real pcMap and real labels.
     -- For library call sites, wrap with save/restore of live caller-saved registers.
     let bodyResult := (List.range p.code.size).foldl
-        (bodyGenStep p.code layout pcMap liveOut varMap checkerOk intervals p.arrayDecls haltS divS boundsS tyCtx)
+        (bodyGenStep p.code layout pcMap liveOut varMap checkerOk intervals p.arrayDecls haltS divS boundsS)
         (some (Array.mkEmpty p.code.size))
     match bodyResult with
     | none => .error "verifiedGenInstr failed (layout or type mismatch)"
@@ -999,16 +922,14 @@ structure GenAsmSpec (tyCtx : TyCtx) (p : Prog) (r : VerifiedAsmResult) : Prop w
   isInjectiveBool : r.layout.isInjective = true
   /-- bodyPerPC has one entry per TAC instruction. -/
   bodySize : r.bodyPerPC.size = p.size
-  /-- Each non-print, non-lib-call bodyPerPC entry was produced by verifiedGenInstr
+  /-- Each non-lib-call bodyPerPC entry was produced by verifiedGenInstr
       with `boundsSafe = verifiedBoundsSafe p pc`. Phase 6 is live: `verifiedBoundsSafe`
       computes a real per-PC elision decision from `BoundsOpt` interval analysis +
       `checkLocalPreservation`/`checkInvAtStart`, so provably-in-bounds `arrLoad`/
       `arrStore` checks are dropped (and `hBoundsSafeOracle` is discharged from that
-      decision, not vacuously). Print PCs use unverified codegen; lib-call PCs are
-      wrapped (see callSiteSaveRestore). -/
+      decision, not vacuously). Lib-call PCs are wrapped (see callSiteSaveRestore). -/
   instrGen : ∀ pc, (hpc : pc < p.size) →
     isLibCallTAC p[pc] = false →
-    (∀ fmt vs, p[pc] ≠ .print fmt vs) →
       verifiedGenInstr r.layout r.pcMap p[pc]
         r.haltS r.divS r.boundsS p.arrayDecls (verifiedBoundsSafe p pc) =
       some (r.bodyPerPC[pc]'(bodySize ▸ hpc))
@@ -1033,15 +954,6 @@ structure GenAsmSpec (tyCtx : TyCtx) (p : Prog) (r : VerifiedAsmResult) : Prop w
         entriesToSaves (callerSaveEntries r.layout r.varMap (DAEOpt.instrDef p[pc])) ++
         baseInstrs ++
         entriesToRestores (callerSaveEntries r.layout r.varMap (DAEOpt.instrDef p[pc]))
-  /-- At print sites, bodyPerPC = entriesToSaves entries ++ [printCall _] ++ entriesToRestores entries
-      where entries = genCallerSaveAll layout varMap. -/
-  printSaveRestore : ∀ pc (hpc : pc < p.size),
-    (∃ fmt vs, p[pc] = .print fmt vs) →
-    ∃ lines,
-      r.bodyPerPC[pc]'(bodySize ▸ hpc) =
-        entriesToSaves (genCallerSaveAll r.layout r.varMap) ++
-        [ArmInstr.printCall lines] ++
-        entriesToRestores (genCallerSaveAll r.layout r.varMap)
   /-- The entries from genCallerSaveAll satisfy all callerSave_composition hypotheses. -/
   callerSaveSpec :
     let entries := genCallerSaveAll r.layout r.varMap
@@ -1268,28 +1180,25 @@ private theorem foldl_push_content
     (varMap : List (Var × Nat)) (checkerOk : Bool)
     (intervals : Array (Option BoundsOpt.IMap))
     (arrayDecls : List (ArrayName × Nat × VarTy))
-    (haltS divS boundsS : Nat) (tyCtx : TyCtx) (pc : Nat) :
+    (haltS divS boundsS : Nat) (pc : Nat) :
     bodyGenStep code layout pcMap liveOut varMap checkerOk intervals arrayDecls
-      haltS divS boundsS tyCtx none pc = none := rfl
+      haltS divS boundsS none pc = none := rfl
 
 theorem bodyGenStep_push (code : Array TAC) (layout : VarLayout)
     (pcMap : Nat → Nat) (liveOut : Array (List Var))
     (varMap : List (Var × Nat)) (checkerOk : Bool)
     (intervals : Array (Option BoundsOpt.IMap))
     (arrayDecls : List (ArrayName × Nat × VarTy))
-    (haltS divS boundsS : Nat) (tyCtx : TyCtx) (arr : Array (List ArmInstr)) (pc : Nat) :
+    (haltS divS boundsS : Nat) (arr : Array (List ArmInstr)) (pc : Nat) :
     bodyGenStep code layout pcMap liveOut varMap checkerOk intervals arrayDecls
-      haltS divS boundsS tyCtx (some arr) pc = none ∨
+      haltS divS boundsS (some arr) pc = none ∨
     ∃ instrs, bodyGenStep code layout pcMap liveOut varMap checkerOk intervals arrayDecls
-      haltS divS boundsS tyCtx (some arr) pc = some (arr.push instrs) := by
+      haltS divS boundsS (some arr) pc = some (arr.push instrs) := by
   simp only [bodyGenStep]
-  split <;> split <;> simp_all <;>
-    first
-    | exact ⟨_, rfl⟩
-    | (generalize verifiedGenInstr layout pcMap _ haltS divS boundsS arrayDecls _ = r
-       cases r with
-       | none => exact Or.inl rfl
-       | some instrs => exact Or.inr ⟨_, rfl⟩)
+  generalize verifiedGenInstr layout pcMap _ haltS divS boundsS arrayDecls _ = r
+  cases r with
+  | none => exact Or.inl rfl
+  | some instrs => exact Or.inr ⟨_, rfl⟩
 
 /-- `verifiedGenInstr` output length is independent of pcMap.
     For goto/ifgoto, pcMap changes values but not list length.
@@ -1319,7 +1228,6 @@ private theorem verifiedGenInstr_length_pcMap_indep {layout : VarLayout}
   | intToFloat _ _ | floatToInt _ _ | floatUnary _ _ _ | fternop _ _ _ _ _ =>
     have : some l₁ = some l₂ := by rw [← h₁, ← h₂]; simp [verifiedGenInstr]
     exact congrArg _ (Option.some.inj this)
-  | print _ _ => simp [verifiedGenInstr] at h₁
   | printInt v =>
     simp only [verifiedGenInstr] at h₁ h₂
     split at h₁ <;> simp_all <;> split at h₂ <;> simp_all
@@ -1345,11 +1253,9 @@ private theorem instrLength_eq_length {layout : VarLayout} {pcMap : Nat → Nat}
         let entries := callerSaveEntries layout varMap (DAEOpt.instrDef instr)
         (entriesToSaves entries ++ instrs ++ entriesToRestores entries).length
       else instrs.length) := by
-  -- Print case: verifiedGenInstr returns none, contradicting h
-  -- Non-print: instrLength uses dummy pcMap (fun _ => 0) and dummy labels (0);
+  -- instrLength uses dummy pcMap (fun _ => 0) and dummy labels (0);
   -- equate lengths via pcMap- AND labels-independence.
   cases instr with
-  | print => simp [verifiedGenInstr] at h
   | printInt v =>
     simp only [instrLength, isLibCallTAC, callSaveRestoreLen, callerSaveEntries, DAEOpt.instrDef]
     generalize hd : verifiedGenInstr layout (fun _ => 0)
@@ -1510,11 +1416,11 @@ private theorem bodyGenStep_length {code : Array TAC} {layout : VarLayout}
     {checkerOk : Bool}
     {intervals : Array (Option BoundsOpt.IMap)}
     {arrayDecls : List (ArrayName × Nat × VarTy)}
-    {haltS divS boundsS : Nat} {tyCtx : TyCtx}
+    {haltS divS boundsS : Nat}
     {arr : Array (List ArmInstr)} {pc : Nat}
     {instrs : List ArmInstr}
     (hStep : bodyGenStep code layout pcMap liveOut varMap checkerOk intervals arrayDecls
-      haltS divS boundsS tyCtx (some arr) pc = some (arr.push instrs))
+      haltS divS boundsS (some arr) pc = some (arr.push instrs))
     (hpc : pc < code.size) :
     instrs.length = instrLength layout arrayDecls
       (isBoundsSafe checkerOk arrayDecls intervals pc (code.getD pc .halt))
@@ -1524,41 +1430,24 @@ private theorem bodyGenStep_length {code : Array TAC} {layout : VarLayout}
   rw [hGetD]
   -- Unfold bodyGenStep in hypothesis
   simp only [bodyGenStep, Array.getD, hpc, dite_true] at hStep
-  -- Case split: print vs non-print (isPrint match)
+  simp at hStep
   split at hStep
-  · -- .print match
-    rename_i fmt vs heq
+  · simp at hStep  -- verifiedGenInstr = none: contradiction
+  · rename_i armInstrs hGenInstr
+    -- Use instrLength_eq_length to relate instrLength to verifiedGenInstr output
+    rw [instrLength_eq_length hGenInstr]
     split at hStep
-    · -- isPrint = true
-      have heqI : code[pc] = TAC.print fmt vs := heq
-      have := Array.push_inj (Option.some.inj hStep); subst this
-      simp_all [instrLength, callSaveRestoreLen, callerSaveEntries, List.length_append]; omega
-    · -- isPrint = false for .print: contradiction
-      rename_i h; exact absurd rfl h
-  · -- non-.print match
-    rename_i heqPrint
-    split at hStep
-    · -- isPrint = true for non-print: contradiction
-      rename_i h; simp at h
-    · -- isPrint = false: the real non-print case
-      simp at hStep
-      split at hStep
-      · simp at hStep  -- verifiedGenInstr = none: contradiction
-      · rename_i armInstrs hGenInstr
-        -- Use instrLength_eq_length to relate instrLength to verifiedGenInstr output
-        rw [instrLength_eq_length hGenInstr]
-        split at hStep
-        · -- lib-call case
-          rename_i hLib
-          have hInstrs := Array.push_inj (Option.some.inj hStep)
-          simp only [hLib, ite_true]; rw [← hInstrs]
-          simp [List.length_append, entriesToSaves_length, entriesToRestores_length]
-        · -- non-lib-call case
-          rename_i hNotLib
-          have hInstrs := Array.push_inj (Option.some.inj hStep)
-          have hNotLib' : isLibCallTAC code[pc] = false := by
-            cases h : isLibCallTAC code[pc] <;> simp_all
-          simp [hNotLib', hInstrs]
+    · -- lib-call case
+      rename_i hLib
+      have hInstrs := Array.push_inj (Option.some.inj hStep)
+      simp only [hLib, ite_true]; rw [← hInstrs]
+      simp [List.length_append, entriesToSaves_length, entriesToRestores_length]
+    · -- non-lib-call case
+      rename_i hNotLib
+      have hInstrs := Array.push_inj (Option.some.inj hStep)
+      have hNotLib' : isLibCallTAC code[pc] = false := by
+        cases h : isLibCallTAC code[pc] <;> simp_all
+      simp [hNotLib', hInstrs]
 
 -- `verifiedGenerateAsm_spec` moved after `buildPcMap_eq_take_length` and
 -- `codeAt_of_bodyFlat'` to discharge the Phase-2 `haltS_eq` spec clause.
@@ -2213,13 +2102,11 @@ private theorem verifiedGenInstr_total
     (hComplete : ∀ v, v ∈ instr.vars → layout v ≠ none)
     (hWTL : WellTypedLayout tyCtx layout)
     (hWT : WellTypedInstr tyCtx arrayDecls instr)
-    (hSimple : TAC.hasSimpleOps instr = true)
-    (hNotPrint : ∀ fmt vs, instr ≠ .print fmt vs) :
+    (hSimple : TAC.hasSimpleOps instr = true) :
     ∃ instrs, verifiedGenInstr layout pcMap instr haltS divS boundsS arrayDecls safe = some instrs := by
   -- Normalize layout coercion for simp_all compatibility
   have hlay : ∀ v, layout v = List.lookup v layout.entries := fun _ => rfl
   cases hWT
-  case print => exact absurd rfl (hNotPrint _ _)
   case goto => unfold verifiedGenInstr; simp [hRC, hII]
   case halt => unfold verifiedGenInstr; simp [hRC, hII]
   case copy hty =>
@@ -2232,7 +2119,7 @@ private theorem verifiedGenInstr_total
     · have hxy_false : (dst == src) = false := by simp [hxy]
       unfold verifiedGenInstr
       simp only [hRC, hII, Bool.not_true, Bool.false_or, hxy_false, if_false]
-      clear hSimple hty hComplete hNotPrint
+      clear hSimple hty hComplete
       cases List.lookup src layout.entries <;> cases List.lookup dst layout.entries <;> dsimp
       all_goals (first | exact ⟨_, rfl⟩ | skip)
       all_goals split <;> (first | exact ⟨_, rfl⟩ | skip)
@@ -2371,21 +2258,13 @@ private theorem bodyGenStep_preserves_some
     (hWTI : WellTypedInstr tyCtx arrayDecls code[pc])
     (hSimple : code[pc].hasSimpleOps = true) :
     ∃ arr', bodyGenStep code layout pcMap liveOut varMap checkerOk intervals arrayDecls
-      haltS divS boundsS tyCtx (some arr) pc = some arr' := by
+      haltS divS boundsS (some arr) pc = some arr' := by
   unfold bodyGenStep
   -- Normalize getD to getElem using hpc
   have hGetD : code.getD pc .halt = code[pc] := by simp [Array.getD, hpc]
   simp only [hGetD]
-  -- Case split: print vs non-print
-  split
-  · -- print: unconditional some
-    exact ⟨_, rfl⟩
-  · -- non-print: verifiedGenInstr returns some
-    rename_i hNotPrint
-    have hNP : ∀ fmt vs, code[pc] ≠ .print fmt vs := by
-      intro fmt vs h; exact hNotPrint fmt vs h
-    obtain ⟨instrs, hinstrs⟩ := verifiedGenInstr_total hRC hII hComplete hWTL hWTI hSimple hNP
-    rw [hinstrs]; split <;> exact ⟨_, rfl⟩
+  obtain ⟨instrs, hinstrs⟩ := verifiedGenInstr_total hRC hII hComplete hWTL hWTI hSimple
+  rw [hinstrs]; exact ⟨_, rfl⟩
 
 /-- `verifiedGenerateAsm` succeeds for any well-typed program whose layout
     passes the codegen prerequisite checks. -/
@@ -2430,7 +2309,7 @@ theorem verifiedGenerateAsm_total (tyCtx : TyCtx) (p : Prog)
     obtain ⟨bp, hbp⟩ : ∃ bp, foldResult = some bp := by
       rw [← hfoldEq]
       -- Per-step: bodyGenStep (some arr) pc returns some for pc < p.code.size
-      -- Print path: unconditional some. Non-print: verifiedGenInstr_total gives some.
+      -- verifiedGenInstr_total gives some.
       -- Mechanically correct but blocked by dependent match / coercion plumbing.
       exact foldl_pres _ _ _ (fun pc hpc arr => by
         rw [List.mem_range] at hpc
@@ -2756,34 +2635,6 @@ private theorem compileBool_noRegVar (b : SBool) (offset nextTmp : Nat)
       · exact ha_r
       · exact hb_r
 
-/-- Every var in compileExprs output has varToArmReg = none. -/
-private theorem compileExprs_noRegVar (args : List SExpr) (offset nextTmp : Nat)
-    (hSrc : args.all Program.SExpr.noReservedVars = true) :
-    ∀ instr ∈ (compileExprs args offset nextTmp).1, ∀ v ∈ instr.vars, noRegVar v := by
-  induction args generalizing offset nextTmp with
-  | nil => intro _ hmem; simp [compileExprs] at hmem
-  | cons e rest ih =>
-    simp only [List.all_cons, Bool.and_eq_true] at hSrc
-    intro instr hmem v hv
-    simp only [compileExprs, List.mem_append] at hmem
-    rcases hmem with he | hrest
-    · exact (compileExpr_noRegVar e offset nextTmp hSrc.1).1 instr he v hv
-    · exact ih _ _ hSrc.2 instr hrest v hv
-
-/-- Every result var produced by compileExprs has varToArmReg = none. -/
-private theorem compileExprs_result_noRegVar (args : List SExpr) (offset nextTmp : Nat)
-    (hSrc : args.all Program.SExpr.noReservedVars = true) :
-    ∀ v ∈ (compileExprs args offset nextTmp).2.1, noRegVar v := by
-  induction args generalizing offset nextTmp with
-  | nil => intro _ hmem; simp [compileExprs] at hmem
-  | cons e rest ih =>
-    simp only [List.all_cons, Bool.and_eq_true] at hSrc
-    intro v hv
-    simp only [compileExprs, List.mem_cons] at hv
-    rcases hv with rfl | hrest
-    · exact (compileExpr_noRegVar e offset nextTmp hSrc.1).2
-    · exact ih _ _ hSrc.2 v hrest
-
 set_option maxHeartbeats 400000 in
 /-- Every var in compileStmt output has varToArmReg = none. -/
 private theorem compileStmt_noRegVar (s : Stmt) (offset nextTmp : Nat)
@@ -2888,13 +2739,6 @@ private theorem compileStmt_noRegVar (s : Stmt) (offset nextTmp : Nat)
       simp [hcb] at this; exact this.1 instr h v hv
     · have := compileBool_noRegVar b offset nextTmp hSrc
       simp [hcb] at this; simp [TAC.vars] at hv; exact this.2 v hv
-  | print _ args =>
-    simp only [Program.Stmt.noReservedVars] at hSrc
-    intro instr hmem v hv; simp [compileStmt, List.mem_append] at hmem
-    rcases hmem with h | rfl
-    · exact compileExprs_noRegVar args offset nextTmp hSrc instr h v hv
-    · simp [TAC.vars] at hv
-      exact compileExprs_result_noRegVar args offset nextTmp hSrc v hv
   | printInt e =>
     simp only [Program.Stmt.noReservedVars] at hSrc
     have ⟨he_i, he_r⟩ := compileExpr_noRegVar e offset nextTmp hSrc
@@ -3073,14 +2917,14 @@ private theorem wellFormed_checkNoReservedNames (prog : Program)
     (h : prog.wellFormed = true) : prog.checkNoReservedNames = true := by
   unfold Program.wellFormed at h
   simp only [Bool.and_eq_true] at h
-  exact h.1.2
+  exact h.1.1.2
 
 /-- Extract `Stmt.noReservedVars prog.body` from `wellFormed`. -/
 private theorem wellFormed_body_noReservedVars (prog : Program)
     (h : prog.wellFormed = true) : Program.Stmt.noReservedVars prog.body = true := by
   unfold Program.wellFormed at h
   simp only [Bool.and_eq_true] at h
-  exact h.2
+  exact h.1.2
 
 /-- Every var in `Program.initCode decls` satisfies `noRegVar`, provided decl names don't start with `__`. -/
 private theorem initCode_noRegVar {decls : List (Var × VarTy)}
@@ -3627,8 +3471,7 @@ theorem codeAt_of_bodyFlat' (r : VerifiedAsmResult)
   exact CodeAt.liftToSuffix (suf := r.haltSaveBlock.toList) h
 
 /-- Every live TAC PC in a `GenAsmSpec`-satisfying result emits ≥ 1 ARM
-    instruction. Dispatches on three cases:
-    - **print** (via `printSaveRestore`): output = saves ++ `[.printCall _]` ++ restores.
+    instruction. Dispatches on two cases:
     - **lib-call** (via `callSiteSaveRestore`): output = saves ++ baseInstrs ++ restores,
       where `baseInstrs` is from `verifiedGenInstr` (≥ 1 via `verifiedGenInstr_output_pos`).
     - **normal** (via `instrGen`): output directly from `verifiedGenInstr` (≥ 1).
@@ -3640,30 +3483,23 @@ theorem bodyPerPC_length_pos
     (spec : GenAsmSpec tyCtx p r) :
     ∀ pc (hpc : pc < p.size), 1 ≤ (r.bodyPerPC[pc]'(spec.bodySize ▸ hpc)).length := by
   intro pc hpc
-  by_cases hPrint : ∃ fmt vs, p[pc] = .print fmt vs
-  · obtain ⟨lines, hEq⟩ := spec.printSaveRestore pc hpc hPrint
+  by_cases hLib : isLibCallTAC p[pc] = true
+  · obtain ⟨baseInstrs, hGenInstr, hEq⟩ := spec.callSiteSaveRestore pc hpc hLib
     rw [hEq]
-    simp only [List.length_append, List.length_cons, List.length_nil]
-    omega
-  · by_cases hLib : isLibCallTAC p[pc] = true
-    · obtain ⟨baseInstrs, hGenInstr, hEq⟩ := spec.callSiteSaveRestore pc hpc hLib
-      rw [hEq]
-      simp only [List.length_append]
-      have hBaseLen : 1 ≤ baseInstrs.length :=
-        verifiedGenInstr_output_pos tyCtx r.layout r.pcMap p[pc]
-          r.haltS r.divS r.boundsS p.arrayDecls (verifiedBoundsSafe p pc)
-          hGenInstr spec.regConventionSafe spec.injective spec.wellTypedLayout
-          (spec.wellTypedProg pc hpc) (spec.layoutComplete pc hpc)
-      omega
-    · have hNotLib : isLibCallTAC p[pc] = false := by
-        cases h : isLibCallTAC p[pc] <;> simp_all
-      have hNotPrint : ∀ fmt vs, p[pc] ≠ .print fmt vs := by
-        intro fmt vs h; exact hPrint ⟨fmt, vs, h⟩
-      have hGenInstr := spec.instrGen pc hpc hNotLib hNotPrint
-      exact verifiedGenInstr_output_pos tyCtx r.layout r.pcMap p[pc]
+    simp only [List.length_append]
+    have hBaseLen : 1 ≤ baseInstrs.length :=
+      verifiedGenInstr_output_pos tyCtx r.layout r.pcMap p[pc]
         r.haltS r.divS r.boundsS p.arrayDecls (verifiedBoundsSafe p pc)
         hGenInstr spec.regConventionSafe spec.injective spec.wellTypedLayout
         (spec.wellTypedProg pc hpc) (spec.layoutComplete pc hpc)
+    omega
+  · have hNotLib : isLibCallTAC p[pc] = false := by
+      cases h : isLibCallTAC p[pc] <;> simp_all
+    have hGenInstr := spec.instrGen pc hpc hNotLib
+    exact verifiedGenInstr_output_pos tyCtx r.layout r.pcMap p[pc]
+      r.haltS r.divS r.boundsS p.arrayDecls (verifiedBoundsSafe p pc)
+      hGenInstr spec.regConventionSafe spec.injective spec.wellTypedLayout
+      (spec.wellTypedProg pc hpc) (spec.layoutComplete pc hpc)
 
 /-- A successful `verifiedGenerateAsm` call satisfies `GenAsmSpec`. -/
 theorem verifiedGenerateAsm_spec {tyCtx : TyCtx} {p : Prog} {r : VerifiedAsmResult}
@@ -3704,7 +3540,7 @@ theorem verifiedGenerateAsm_spec {tyCtx : TyCtx} {p : Prog} {r : VerifiedAsmResu
           have hBSz : bodyPerPC.size = p.code.size := by
             apply foldl_push_size _ _ heqFold
             · intro; rfl
-            · intro arr pc; exact bodyGenStep_push _ _ _ _ _ _ _ _ _ _ _ _ arr pc
+            · intro arr pc; exact bodyGenStep_push _ _ _ _ _ _ _ _ _ _ _ arr pc
           refine ⟨
             checkWellTypedProg_sound ‹_›,
             checkWellTypedLayout_wellTyped ‹_›,
@@ -3714,45 +3550,41 @@ theorem verifiedGenerateAsm_spec {tyCtx : TyCtx} {p : Prog} {r : VerifiedAsmResu
             hII,
             by simp [Prog.size_eq]; exact hBSz,
             ?instrGen, ?pcMapLengths, ?layoutComplete, ?callSiteSaveRestore,
-            ?printSaveRestore, ?callerSaveSpec,
+            ?callerSaveSpec,
             ?haltS_eq, ?haltFinal_eq, ?divS_eq, ?boundsS_eq,
             ?haltSaveBlock_eq, ?haltSaveComplete,
             ?varMapInjOnOffsets, ?layoutStackComesFromVarMap,
             buildVerifiedInvMap_preserved p, buildVerifiedInvMap_atStart p⟩
           case instrGen =>
-            intro pc hpc hNotLib hNotPrint
+            intro pc hpc hNotLib
             have hpcB : pc < bodyPerPC.size := by rw [hBSz]; simp [Prog.size_eq] at hpc; exact hpc
             have hpcCode : pc < p.code.size := by simp [Prog.size_eq] at hpc; exact hpc
             have hContent := by
               apply foldl_push_content _ _ heqFold pc hpcB
               · intro; rfl
-              · intro arr pc; exact bodyGenStep_push _ _ _ _ _ _ _ _ _ _ _ _ arr pc
+              · intro arr pc; exact bodyGenStep_push _ _ _ _ _ _ _ _ _ _ _ arr pc
             obtain ⟨mid, _, hStep⟩ := hContent
             simp only [bodyGenStep, Array.getD, show pc < p.code.size from hpcCode,
               dite_true] at hStep
-            split at hStep <;> split at hStep
-            · simp_all
-            · simp_all
-            · simp_all
+            simp at hStep
+            split at hStep
             · simp at hStep
-              split at hStep
-              · simp at hStep
-              · rename_i armInstrs hGenInstr
-                have : isLibCallTAC p.code[pc] = false := hNotLib
-                rw [this] at hStep; simp at hStep
-                -- Phase 6: `verifiedBoundsSafe p pc` unfolds (by `rfl`) to the
-                -- `isBoundsSafe checkerOk p.arrayDecls (analyzeIntervals p) pc p.code[pc]`
-                -- form that `bodyGenStep` emitted.
-                have hbs : verifiedBoundsSafe p pc =
-                    isBoundsSafe
-                      (BoundsOpt.checkLocalPreservation p (BoundsOpt.analyzeIntervals p) &&
-                        checkInvAtStart (BoundsOpt.analyzeIntervals p))
-                      p.arrayDecls (BoundsOpt.analyzeIntervals p) pc p.code[pc] := by
-                  simp only [verifiedBoundsSafe]
-                  congr 1
-                  simp [Array.getD, show pc < p.code.size from hpcCode]
-                rw [hbs]
-                exact (Array.push_inj hStep) ▸ hGenInstr
+            · rename_i armInstrs hGenInstr
+              have : isLibCallTAC p.code[pc] = false := hNotLib
+              rw [this] at hStep; simp at hStep
+              -- Phase 6: `verifiedBoundsSafe p pc` unfolds (by `rfl`) to the
+              -- `isBoundsSafe checkerOk p.arrayDecls (analyzeIntervals p) pc p.code[pc]`
+              -- form that `bodyGenStep` emitted.
+              have hbs : verifiedBoundsSafe p pc =
+                  isBoundsSafe
+                    (BoundsOpt.checkLocalPreservation p (BoundsOpt.analyzeIntervals p) &&
+                      checkInvAtStart (BoundsOpt.analyzeIntervals p))
+                    p.arrayDecls (BoundsOpt.analyzeIntervals p) pc p.code[pc] := by
+                simp only [verifiedBoundsSafe]
+                congr 1
+                simp [Array.getD, show pc < p.code.size from hpcCode]
+              rw [hbs]
+              exact (Array.push_inj hStep) ▸ hGenInstr
           case pcMapLengths =>
             refine ⟨_, ?_, rfl, ?_⟩
             · simp [List.length_map, List.length_range, hBSz]
@@ -3761,7 +3593,7 @@ theorem verifiedGenerateAsm_spec {tyCtx : TyCtx} {p : Prog} {r : VerifiedAsmResu
               have hContent := by
                 apply foldl_push_content _ _ heqFold i hB
                 · intro; rfl
-                · intro arr pc; exact bodyGenStep_push _ _ _ _ _ _ _ _ _ _ _ _ arr pc
+                · intro arr pc; exact bodyGenStep_push _ _ _ _ _ _ _ _ _ _ _ arr pc
               obtain ⟨mid, _, hStep⟩ := hContent
               rw [bodyGenStep_length hStep hpcCode]
               simp [List.getElem_toArray, List.getElem_map]
@@ -3775,57 +3607,30 @@ theorem verifiedGenerateAsm_spec {tyCtx : TyCtx} {p : Prog} {r : VerifiedAsmResu
             have hContent := by
               apply foldl_push_content _ _ heqFold pc hpcB
               · intro; rfl
-              · intro arr pc; exact bodyGenStep_push _ _ _ _ _ _ _ _ _ _ _ _ arr pc
+              · intro arr pc; exact bodyGenStep_push _ _ _ _ _ _ _ _ _ _ _ arr pc
             obtain ⟨mid, _, hStep⟩ := hContent
             simp only [bodyGenStep, Array.getD, show pc < p.code.size from hpcCode,
               dite_true] at hStep
-            split at hStep <;> split at hStep
-            · simp_all [isLibCallTAC]
-            · simp_all
-            · simp_all
+            simp at hStep
+            split at hStep
             · simp at hStep
-              split at hStep
-              · simp at hStep
-              · rename_i armInstrs hGenInstr
-                rw [show isLibCallTAC p.code[pc] = true from hLib] at hStep
-                simp only [ite_true] at hStep
-                have hEq := (Array.push_inj (Option.some.inj hStep)).symm
-                rw [← List.append_assoc] at hEq
-                -- Phase 6: rewrite hGenInstr's `isBoundsSafe ...` form into
-                -- `verifiedBoundsSafe p pc` to match the spec field's shape.
-                have hbs : verifiedBoundsSafe p pc =
-                    isBoundsSafe
-                      (BoundsOpt.checkLocalPreservation p (BoundsOpt.analyzeIntervals p) &&
-                        checkInvAtStart (BoundsOpt.analyzeIntervals p))
-                      p.arrayDecls (BoundsOpt.analyzeIntervals p) pc p.code[pc] := by
-                  simp only [verifiedBoundsSafe]
-                  congr 1
-                  simp [Array.getD, show pc < p.code.size from hpcCode]
-                rw [hbs]
-                exact ⟨armInstrs, hGenInstr, hEq⟩
-          case printSaveRestore =>
-            intro pc hpc ⟨fmt, vs, hPrint⟩
-            have hpcB : pc < bodyPerPC.size := by rw [hBSz]; simp [Prog.size_eq] at hpc; exact hpc
-            have hpcCode : pc < p.code.size := by simp [Prog.size_eq] at hpc; exact hpc
-            have hContent := by
-              apply foldl_push_content _ _ heqFold pc hpcB
-              · intro; rfl
-              · intro arr pc; exact bodyGenStep_push _ _ _ _ _ _ _ _ _ _ _ _ arr pc
-            obtain ⟨mid, _, hStep⟩ := hContent
-            simp only [bodyGenStep, Array.getD, show pc < p.code.size from hpcCode,
-              dite_true] at hStep
-            split at hStep <;> split at hStep
-            · have hEq := (Array.push_inj (Option.some.inj hStep)).symm
-              exact ⟨_, hEq⟩
-            · rename_i h; exact absurd rfl h
-            · rename_i heq h
-              have hPE : p[pc] = TAC.print fmt vs := hPrint
-              simp [Prog.getElem_eq] at hPE
-              simp_all
-            · rename_i heq h
-              have hPE : p[pc] = TAC.print fmt vs := hPrint
-              simp [Prog.getElem_eq] at hPE
-              simp_all
+            · rename_i armInstrs hGenInstr
+              rw [show isLibCallTAC p.code[pc] = true from hLib] at hStep
+              simp only [ite_true] at hStep
+              have hEq := (Array.push_inj (Option.some.inj hStep)).symm
+              rw [← List.append_assoc] at hEq
+              -- Phase 6: rewrite hGenInstr's `isBoundsSafe ...` form into
+              -- `verifiedBoundsSafe p pc` to match the spec field's shape.
+              have hbs : verifiedBoundsSafe p pc =
+                  isBoundsSafe
+                    (BoundsOpt.checkLocalPreservation p (BoundsOpt.analyzeIntervals p) &&
+                      checkInvAtStart (BoundsOpt.analyzeIntervals p))
+                    p.arrayDecls (BoundsOpt.analyzeIntervals p) pc p.code[pc] := by
+                simp only [verifiedBoundsSafe]
+                congr 1
+                simp [Array.getD, show pc < p.code.size from hpcCode]
+              rw [hbs]
+              exact ⟨armInstrs, hGenInstr, hEq⟩
           case callerSaveSpec =>
             exact checkCallerSaveSpec_sound hCSS
           case haltS_eq =>
@@ -3849,7 +3654,7 @@ theorem verifiedGenerateAsm_spec {tyCtx : TyCtx} {p : Prog} {r : VerifiedAsmResu
               have hContent := by
                 apply foldl_push_content _ _ heqFold i hB
                 · intro; rfl
-                · intro arr pc; exact bodyGenStep_push _ _ _ _ _ _ _ _ _ _ _ _ arr pc
+                · intro arr pc; exact bodyGenStep_push _ _ _ _ _ _ _ _ _ _ _ arr pc
               obtain ⟨mid, _, hStep⟩ := hContent
               rw [bodyGenStep_length hStep hpcCode]
               subst hlArrDef
@@ -5693,287 +5498,131 @@ private theorem step_simulation {tyCtx : TyCtx} {p : Prog} {r : VerifiedAsmResul
       show (applyCallerRestores entries s_mid).arrayMem = am
       rw [applyCallerRestores_arrayMem]
       exact hMidAM
-  · by_cases hPrint : ∃ fmt vs, p[pc] = .print fmt vs
-    · -- Print case: save/restore around printCall (havoc)
-      obtain ⟨fmt, vs, hPrintEq⟩ := hPrint
-      -- Get bodyPerPC structure from GenAsmSpec
-      obtain ⟨lines, hBody⟩ :=
-        spec.printSaveRestore pc hPC ⟨fmt, vs, hPrintEq⟩
-      -- Get pcMap/lengths infrastructure
-      obtain ⟨lengths, hLSz, hPcMap, hLenEq⟩ := spec.pcMapLengths
-      have hpcB : pc < r.bodyPerPC.size := spec.bodySize ▸ hPC
-      -- CodeAt for the full bodyPerPC[pc] block
-      have hCodeAt : CodeAt r.bodyFlat (r.pcMap pc) (r.bodyPerPC[pc]'hpcB) := by
-        rw [hPcMap]; exact codeAt_of_bodyFlat' r lengths hLSz hLenEq pc hpcB
-      rw [hBody] at hCodeAt
-      -- Abbreviate entries
-      let entries := genCallerSaveAll r.layout r.varMap
-      -- Split CodeAt into three parts: (saves ++ [printCall]) ++ restores
-      have hCodeSP := hCodeAt.append_left
-        (l2 := entriesToRestores entries)
-      have hCodeRestores := hCodeAt.append_right
-        (l1 := entriesToSaves entries ++ [ArmInstr.printCall lines])
-      have hCodeSaves := hCodeSP.append_left (l2 := [ArmInstr.printCall lines])
-      have hCodePrint := hCodeSP.append_right (l1 := entriesToSaves entries)
-      -- Extract ExtStateRel components
+  · -- Normal case: delegate to ext_backward_simulation
+    have hNotLib : isLibCallTAC p[pc] = false := by
+      cases h : isLibCallTAC p[pc] <;> simp_all
+    -- Phase 6: `safe` is now `verifiedBoundsSafe p pc` per `instrGen`.
+    have hSome := spec.instrGen pc hPC hNotLib
+    let safe : Bool := verifiedBoundsSafe p pc
+    -- Get pcMap = buildPcMap lengths with element-wise equality
+    obtain ⟨lengths, hLSz, hPcMap, hLenEq⟩ := spec.pcMapLengths
+    have hpcB : pc < r.bodyPerPC.size := spec.bodySize ▸ hPC
+    -- CodeAt from codeAt_of_bodyFlat
+    have hCodeAt : CodeAt r.bodyFlat (r.pcMap pc) (r.bodyPerPC[pc]'hpcB) := by
+      rw [hPcMap]; exact codeAt_of_bodyFlat' r lengths hLSz hLenEq pc hpcB
+    -- hPcNext from buildPcMap_succ
+    have hPcNext : ∀ σ' am', cfg' = .run (pc + 1) σ' am' →
+        r.pcMap (pc + 1) = r.pcMap pc + (r.bodyPerPC[pc]'hpcB).length := by
+      intro _ _ _
+      rw [hPcMap, buildPcMap_succ lengths pc (by rw [hLSz]; exact hpcB)]
+      congr 1; exact hLenEq pc (by rw [hLSz]; exact hpcB) hpcB
+    -- Halt intercept: after `.b haltS`, step through the haltSaveBlock.
+    -- The normal ext_backward_simulation would stop at haltS; we continue to
+    -- haltFinal so downstream phases can name that PC directly.
+    by_cases hHalt : p[pc] = .halt
+    · -- Extract ExtSimRel components
       obtain ⟨hStateRel, hPcRel, hArrayMem⟩ := hRel
-      -- Print step: cfg' = .run (pc+1) σ am
-      have hCfg : cfg' = .run (pc + 1) σ am := by
-        have hInstr : p[pc]? = some (.print fmt vs) :=
-          Prog.getElem?_eq_getElem hPC ▸ congrArg some hPrintEq
+      have hSPC : s.pc = r.pcMap pc := hPcRel
+      -- Step.halt forces cfg' = .halt σ am
+      have hCfg : cfg' = .halt σ am := by
+        have hInstr : p[pc]? = some .halt :=
+          Prog.getElem?_eq_getElem hPC ▸ congrArg some hHalt
         cases hStep <;> simp_all
       subst hCfg
-      -- hPcNext: pcMap(pc+1) = pcMap(pc) + bodyPerPC[pc].length
-      have hPcNext : r.pcMap (pc + 1) = r.pcMap pc + (r.bodyPerPC[pc]'hpcB).length := by
-        rw [hPcMap, buildPcMap_succ lengths pc (by rw [hLSz]; exact hpcB)]
-        congr 1; exact hLenEq pc (by rw [hLSz]; exact hpcB) hpcB
-      -- Rewrite s.pc to r.pcMap pc using PcRel
-      have hSPC : s.pc = r.pcMap pc := hPcRel
-      -- Step 1: saves
-      have hStepSaves := armSteps_saves r.bodyFlat entries s
-        (hSPC ▸ hCodeSaves)
-      -- Step 2: printCall
-      have hPrintCode : r.bodyFlat[s.pc + entries.length]? =
-          some (ArmInstr.printCall lines) := by
-        have := hCodePrint 0 (by simp)
-        simp only [List.getElem_cons_zero, entriesToSaves_length] at this
-        rw [hSPC]; exact this
-      -- Opaque havoc oracles supply post-call register contents.
-      let newRegs : ArmReg → BitVec 64 :=
-        havocRegsFn {applyCallerSaves entries s with pc := s.pc + entries.length}
-      let newFregs : ArmFReg → BitVec 64 :=
-        havocFRegsFn {applyCallerSaves entries s with pc := s.pc + entries.length}
-      have hStepPrint1 : ArmStep r.bodyFlat
-          {applyCallerSaves entries s with pc := s.pc + entries.length}
-          ({applyCallerSaves entries s with pc := s.pc + entries.length}.havocCallerSaved newRegs newFregs |>.nextPC) :=
-        .printCall lines hPrintCode
-      -- Step 3: restores
-      have hRestorePC : s.pc + (entriesToSaves entries).length + 1 =
-          r.pcMap pc + (entriesToSaves entries ++ [ArmInstr.printCall lines]).length := by
-        simp [entriesToSaves_length, hSPC]; omega
-      have hRestoreCode : CodeAt r.bodyFlat
-          (s.pc + entries.length + 1) (entriesToRestores entries) := by
-        rw [show s.pc + entries.length + 1 =
-            s.pc + (entriesToSaves entries).length + 1 by simp [entriesToSaves_length]]
-        rw [hRestorePC]; exact hCodeRestores
-      -- The state after printCall
-      let s_mid := {applyCallerSaves entries s with pc := s.pc + entries.length}.havocCallerSaved newRegs newFregs |>.nextPC
-      have hMidPC : s_mid.pc = s.pc + entries.length + 1 := by
-        simp [s_mid, ArmState.nextPC, ArmState.havocCallerSaved]
-      have hStepRestores := armSteps_restores r.bodyFlat entries s_mid
-        (hMidPC ▸ hRestoreCode)
-      -- Compose all three: saves → printCall → restores
-      let s_final := {applyCallerRestores entries s_mid with
-        pc := s_mid.pc + entries.length}
-      have hAllSteps : ArmSteps r.bodyFlat s s_final :=
-        hStepSaves.trans ((ArmSteps.single hStepPrint1).trans hStepRestores)
-      -- Phase D: derive length-tracked ArmStepsN via pc-distinctness
-      have hFinPC : s_final.pc = r.pcMap (pc + 1) := by
-        show s_mid.pc + entries.length = r.pcMap (pc + 1)
-        have hPcN := hPcNext
-        rw [hBody] at hPcN
-        rw [hMidPC, hPcN, hSPC]
-        simp only [List.length_append, entriesToSaves_length, entriesToRestores_length,
-                   List.length_cons, List.length_nil]
-        simp only [show entries = genCallerSaveAll r.layout r.varMap from rfl]
-        omega
-      have hPcDiff : s.pc ≠ s_final.pc := by
-        rw [hFinPC, hPcRel, hPcNext]
-        have h1 : 1 ≤ (r.bodyPerPC[pc]'hpcB).length := bodyPerPC_length_pos spec pc hPC
-        omega
-      obtain ⟨kFinal, hArmN, hkPos⟩ := ArmSteps_to_ArmStepsN_pos hAllSteps hPcDiff
-      -- Prove ExtSimRel for the final state
-      refine ⟨s_final, kFinal, hArmN, ?_, ⟨?_, ?_, ?_⟩, ?haltCond⟩
-      · intro _ _ _ _hCfg; exact hkPos
-      case haltCond =>
-        intro σ' am' hEq; exact Cfg.noConfusion hEq
-      · -- ExtStateRel: callerSave_composition on the logical state, then
-        -- transfer to s_final via pc-independence.
-        -- First, get the logical result
-        let s_havoc := (applyCallerSaves entries s).havocCallerSaved newRegs newFregs
-        -- Destructure callerSaveSpec
-        obtain ⟨hFresh, hNodup, hCoversIreg, hCoversFreg, hUniqIreg, hUniqFreg⟩ :=
-          spec.callerSaveSpec
-        have hCSC := @ExtStateRel.callerSave_composition _ _ _
-          hStateRel entries newRegs newFregs
-          hFresh hNodup hCoversIreg hCoversFreg hUniqIreg hUniqFreg
-          (fun ir off h => genCallerSaveAll_allCS_ireg h)
-          (fun fr off h => genCallerSaveAll_allCS_freg h)
-        -- hCSC : ExtStateRel layout σ (applyCallerRestores entries s_havoc)
-        -- s_final = {applyCallerRestores entries s_mid with pc := ...}
-        -- s_mid = {s_havoc with pc := ...}
-        -- Use pc-irrelevance to relate
-        have : applyCallerRestores entries s_mid =
-            {applyCallerRestores entries s_havoc with
-             pc := s_mid.pc} := by
-          rw [show s_mid = {s_havoc with pc := s_mid.pc} from by
-            simp [s_mid, s_havoc, ArmState.nextPC, ArmState.havocCallerSaved]]
-          exact applyCallerRestores_pc_irrelevant entries s_havoc s_mid.pc
-        show ExtStateRel r.layout σ s_final
-        rw [show s_final = {applyCallerRestores entries s_mid with
-            pc := s_mid.pc + entries.length} from rfl]
-        rw [this]
-        exact hCSC.withPC _
-      · -- PcRel: s_final.pc = pcMap (pc + 1)
-        exact hFinPC
-      · -- ArrayMem preserved (saves/havoc/restores don't touch arrayMem)
-        show (applyCallerRestores entries s_mid).arrayMem = am
-        rw [applyCallerRestores_arrayMem]
-        simp [s_mid, ArmState.nextPC, ArmState.havocCallerSaved,
-              applyCallerSaves_arrayMem]
-        exact hArrayMem
-    · -- Normal case: delegate to ext_backward_simulation
-      have hNotPrint : ∀ fmt vs, p[pc] ≠ .print fmt vs := by
-        intro fmt vs h; exact hPrint ⟨fmt, vs, h⟩
-      have hNotLib : isLibCallTAC p[pc] = false := by
-        cases h : isLibCallTAC p[pc] <;> simp_all
-      -- Phase 6: `safe` is now `verifiedBoundsSafe p pc` per `instrGen`.
-      have hSome := spec.instrGen pc hPC hNotLib hNotPrint
-      let safe : Bool := verifiedBoundsSafe p pc
-      -- Get pcMap = buildPcMap lengths with element-wise equality
-      obtain ⟨lengths, hLSz, hPcMap, hLenEq⟩ := spec.pcMapLengths
-      have hpcB : pc < r.bodyPerPC.size := spec.bodySize ▸ hPC
-      -- CodeAt from codeAt_of_bodyFlat
-      have hCodeAt : CodeAt r.bodyFlat (r.pcMap pc) (r.bodyPerPC[pc]'hpcB) := by
-        rw [hPcMap]; exact codeAt_of_bodyFlat' r lengths hLSz hLenEq pc hpcB
-      -- hPcNext from buildPcMap_succ
-      have hPcNext : ∀ σ' am', cfg' = .run (pc + 1) σ' am' →
-          r.pcMap (pc + 1) = r.pcMap pc + (r.bodyPerPC[pc]'hpcB).length := by
-        intro _ _ _
-        rw [hPcMap, buildPcMap_succ lengths pc (by rw [hLSz]; exact hpcB)]
-        congr 1; exact hLenEq pc (by rw [hLSz]; exact hpcB) hpcB
-      -- Halt intercept: after `.b haltS`, step through the haltSaveBlock.
-      -- The normal ext_backward_simulation would stop at haltS; we continue to
-      -- haltFinal so downstream phases can name that PC directly.
-      by_cases hHalt : p[pc] = .halt
-      · -- Extract ExtSimRel components
-        obtain ⟨hStateRel, hPcRel, hArrayMem⟩ := hRel
-        have hSPC : s.pc = r.pcMap pc := hPcRel
-        -- Step.halt forces cfg' = .halt σ am
-        have hCfg : cfg' = .halt σ am := by
-          have hInstr : p[pc]? = some .halt :=
-            Prog.getElem?_eq_getElem hPC ▸ congrArg some hHalt
-          cases hStep <;> simp_all
-        subst hCfg
-        -- verifiedGenInstr for .halt returns [.b r.haltS]
-        have hRC : r.layout.regConventionSafe = true := spec.regConventionSafeBool
-        have hII : r.layout.isInjective = true := spec.isInjectiveBool
-        have hInstrs : r.bodyPerPC[pc]'hpcB = [.b r.haltS] := by
-          rw [hHalt] at hSome
-          simp only [verifiedGenInstr] at hSome
-          exact (Option.some.inj hSome).symm
-        rw [hInstrs] at hCodeAt
-        -- Branch to r.haltS
-        have hBranch : r.bodyFlat[s.pc]? = some (.b r.haltS) := by
-          rw [hSPC]; exact hCodeAt.head
-        let s1 : ArmState := { s with pc := r.haltS }
-        have hStep1 : ArmStep r.bodyFlat s s1 :=
-          ArmStep.branch r.haltS hBranch
-        have hRel1 : ExtStateRel r.layout σ s1 := hStateRel.withPC _
-        have hAM1 : s1.arrayMem = am := hArrayMem
-        -- CodeAt for the halt-save block inside bodyFlat:
-        -- bodyFlat = (bodyPerPC flat) ++ haltSaveBlock, starting at haltS.
-        have hCodeSave : CodeAt r.bodyFlat s1.pc
-            (genHaltSave p.observable r.layout r.varMap) := by
-          show CodeAt r.bodyFlat r.haltS _
-          -- r.haltS = (bodyPerPC flat).length (by spec), so a suffix lives at haltS.
-          rw [spec.haltS_eq, show r.bodyFlat =
-            ((r.bodyPerPC.toList.flatMap id) ++ r.haltSaveBlock.toList).toArray from rfl]
-          intro i hi
-          -- bodyFlat[flat.length + i] = haltSaveBlock[i] (when i < haltSaveBlock.size).
-          have hLen : i < r.haltSaveBlock.toList.length := by
-            have : r.haltSaveBlock.toList.length =
-                (genHaltSave p.observable r.layout r.varMap).length := by
-              rw [spec.haltSaveBlock_eq]
-            rw [this]; exact hi
-          rw [List.getElem?_toArray,
-              List.getElem?_append_right (Nat.le_add_right _ _),
-              Nat.add_sub_cancel_left]
-          rw [List.getElem?_eq_getElem hLen]
-          congr 1
-          have hhb := spec.haltSaveBlock_eq
-          rw [show r.haltSaveBlock.toList[i] =
-              (genHaltSave p.observable r.layout r.varMap)[i]'(hhb ▸ hLen)
-            from by congr 1]
-        -- Step through haltSaveBlock
-        obtain ⟨s_fin, hSteps, hPC_fin, hAM_fin, hRel_fin⟩ :=
-          armSteps_haltSaveBlock (layout := r.layout) (varMap := r.varMap)
-            (observable := p.observable) (σ := σ) (prog := r.bodyFlat)
-            s1 hRel1
-            spec.varMapInjOnOffsets
-            spec.layoutStackComesFromVarMap
-            hCodeSave
-        -- Phase D: lift to length-tracked ArmStepsN. Halt case: .run claim is vacuous.
-        have hAllSteps : ArmSteps r.bodyFlat s s_fin :=
-          (ArmSteps.single hStep1).trans hSteps
-        obtain ⟨kFinal, hArmN⟩ := ArmSteps_to_ArmStepsN hAllSteps
-        refine ⟨s_fin, kFinal, hArmN, ?_, ⟨hRel_fin, ?_⟩, ?haltCond⟩
-        · intro _ _ _ hCfg; exact Cfg.noConfusion hCfg
-        · show s_fin.arrayMem = am
-          rw [hAM_fin, hAM1]
-        case haltCond =>
-          intro σ' am' _hEq
-          -- s_fin.pc = s1.pc + (genHaltSave ...).length = r.haltS + haltSaveBlock.size = r.haltFinal
-          have hSaveLen : (genHaltSave p.observable r.layout r.varMap).length =
-              r.haltSaveBlock.toList.length := by
+      -- verifiedGenInstr for .halt returns [.b r.haltS]
+      have hRC : r.layout.regConventionSafe = true := spec.regConventionSafeBool
+      have hII : r.layout.isInjective = true := spec.isInjectiveBool
+      have hInstrs : r.bodyPerPC[pc]'hpcB = [.b r.haltS] := by
+        rw [hHalt] at hSome
+        simp only [verifiedGenInstr] at hSome
+        exact (Option.some.inj hSome).symm
+      rw [hInstrs] at hCodeAt
+      -- Branch to r.haltS
+      have hBranch : r.bodyFlat[s.pc]? = some (.b r.haltS) := by
+        rw [hSPC]; exact hCodeAt.head
+      let s1 : ArmState := { s with pc := r.haltS }
+      have hStep1 : ArmStep r.bodyFlat s s1 :=
+        ArmStep.branch r.haltS hBranch
+      have hRel1 : ExtStateRel r.layout σ s1 := hStateRel.withPC _
+      have hAM1 : s1.arrayMem = am := hArrayMem
+      -- CodeAt for the halt-save block inside bodyFlat:
+      -- bodyFlat = (bodyPerPC flat) ++ haltSaveBlock, starting at haltS.
+      have hCodeSave : CodeAt r.bodyFlat s1.pc
+          (genHaltSave p.observable r.layout r.varMap) := by
+        show CodeAt r.bodyFlat r.haltS _
+        -- r.haltS = (bodyPerPC flat).length (by spec), so a suffix lives at haltS.
+        rw [spec.haltS_eq, show r.bodyFlat =
+          ((r.bodyPerPC.toList.flatMap id) ++ r.haltSaveBlock.toList).toArray from rfl]
+        intro i hi
+        -- bodyFlat[flat.length + i] = haltSaveBlock[i] (when i < haltSaveBlock.size).
+        have hLen : i < r.haltSaveBlock.toList.length := by
+          have : r.haltSaveBlock.toList.length =
+              (genHaltSave p.observable r.layout r.varMap).length := by
             rw [spec.haltSaveBlock_eq]
-          rw [hPC_fin, show s1.pc = r.haltS from rfl, hSaveLen]
-          rw [show r.haltSaveBlock.toList.length = r.haltSaveBlock.size from by
-              rw [Array.length_toList]]
-          exact spec.haltFinal_eq.symm
-      · -- hNCSL/hNCSLBin: vacuously true (not a lib-call)
-        have hNCSL : ∀ x op y, p[pc] = .floatUnary x op y →
-            op.isNative = false → NoCallerSavedLayout r.layout := by
-          intro x op y heq hNN
-          simp [isLibCallTAC, heq, hNN] at hNotLib
-        have hNCSLBin : ∀ x y z, p[pc] = .fbinop x .fpow y z →
-            NoCallerSavedLayout r.layout := by
-          intro x y z heq
-          simp [isLibCallTAC, heq] at hNotLib
-        have hNCSLPrintInt : ∀ v, p[pc] = .printInt v →
-            NoCallerSavedLayout r.layout := by
-          intro v heq
-          simp [isLibCallTAC, heq] at hNotLib
-        have hNCSLPrintBool : ∀ v, p[pc] = .printBool v →
-            NoCallerSavedLayout r.layout := by
-          intro v heq
-          simp [isLibCallTAC, heq] at hNotLib
-        have hNCSLPrintFloat : ∀ v, p[pc] = .printFloat v →
-            NoCallerSavedLayout r.layout := by
-          intro v heq
-          simp [isLibCallTAC, heq] at hNotLib
-        have hNCSLPrintStr : ∀ lit, p[pc] = .printString lit →
-            NoCallerSavedLayout r.layout := by
-          intro lit heq
-          simp [isLibCallTAC, heq] at hNotLib
-        -- Phase 6: the oracle discharges from `buildVerifiedInvMap p pc σ am`
-        -- (= `hInv`) via the helper theorem `verifiedBoundsSafe_sound`.
-        have hOracle : safe = true →
-            (∀ dst arr idx ty, p[pc]? = some (.arrLoad dst arr idx ty) →
-              ∀ idxVal, σ idx = .int idxVal → idxVal < arraySizeBv p.arrayDecls arr) ∧
-            (∀ arr idx val ty, p[pc]? = some (.arrStore arr idx val ty) →
-              ∀ idxVal, σ idx = .int idxVal → idxVal < arraySizeBv p.arrayDecls arr) :=
-          fun hBS => verifiedBoundsSafe_sound hPC hBS hInv
-        obtain ⟨s', kEBS, hArmStepsN, hKEBS, hRelOut⟩ := ext_backward_simulation p r.bodyFlat r.layout r.pcMap
-          r.haltS r.divS r.boundsS p.arrayDecls safe hOracle
-          hStep hRel hPC tyCtx spec.wellTypedProg hTS spec.wellTypedLayout
-          p[pc] (Prog.getElem?_eq_getElem hPC)
-          (r.bodyPerPC[pc]'hpcB) hSome spec.regConventionSafeBool spec.isInjectiveBool hCodeAt hPcNext
-          (spec.layoutComplete pc hPC) rfl hNCSL hNCSLBin hNCSLPrintInt hNCSLPrintBool hNCSLPrintFloat hNCSLPrintStr
-        -- Phase D: propagate length-tracked tuple. On .run, kEBS = block length ≥ 1.
-        have hLenPos : 1 ≤ (r.bodyPerPC[pc]'hpcB).length := bodyPerPC_length_pos spec pc hPC
-        refine ⟨s', kEBS, hArmStepsN, ?_, hRelOut, ?haltCond⟩
-        · intro pc' σ' am' hCfg; rw [hKEBS _ _ _ hCfg]; exact hLenPos
-        case haltCond =>
-          intro σ' am' hEq
-          subst hEq
-          -- cfg' = .halt forces p[pc] = .halt via Step inversion, but hHalt says otherwise.
-          cases hStep with
-          | halt hinstr =>
-            have : p[pc] = .halt := by
-              have hGet := Prog.getElem?_eq_getElem hPC
-              rw [hGet] at hinstr; exact Option.some.inj hinstr
-            exact absurd this hHalt
+          rw [this]; exact hi
+        rw [List.getElem?_toArray,
+            List.getElem?_append_right (Nat.le_add_right _ _),
+            Nat.add_sub_cancel_left]
+        rw [List.getElem?_eq_getElem hLen]
+        congr 1
+        have hhb := spec.haltSaveBlock_eq
+        rw [show r.haltSaveBlock.toList[i] =
+            (genHaltSave p.observable r.layout r.varMap)[i]'(hhb ▸ hLen)
+          from by congr 1]
+      -- Step through haltSaveBlock
+      obtain ⟨s_fin, hSteps, hPC_fin, hAM_fin, hRel_fin⟩ :=
+        armSteps_haltSaveBlock (layout := r.layout) (varMap := r.varMap)
+          (observable := p.observable) (σ := σ) (prog := r.bodyFlat)
+          s1 hRel1
+          spec.varMapInjOnOffsets
+          spec.layoutStackComesFromVarMap
+          hCodeSave
+      -- Phase D: lift to length-tracked ArmStepsN. Halt case: .run claim is vacuous.
+      have hAllSteps : ArmSteps r.bodyFlat s s_fin :=
+        (ArmSteps.single hStep1).trans hSteps
+      obtain ⟨kFinal, hArmN⟩ := ArmSteps_to_ArmStepsN hAllSteps
+      refine ⟨s_fin, kFinal, hArmN, ?_, ⟨hRel_fin, ?_⟩, ?haltCond⟩
+      · intro _ _ _ hCfg; exact Cfg.noConfusion hCfg
+      · show s_fin.arrayMem = am
+        rw [hAM_fin, hAM1]
+      case haltCond =>
+        intro σ' am' _hEq
+        -- s_fin.pc = s1.pc + (genHaltSave ...).length = r.haltS + haltSaveBlock.size = r.haltFinal
+        have hSaveLen : (genHaltSave p.observable r.layout r.varMap).length =
+            r.haltSaveBlock.toList.length := by
+          rw [spec.haltSaveBlock_eq]
+        rw [hPC_fin, show s1.pc = r.haltS from rfl, hSaveLen]
+        rw [show r.haltSaveBlock.toList.length = r.haltSaveBlock.size from by
+            rw [Array.length_toList]]
+        exact spec.haltFinal_eq.symm
+    · -- Phase 6: the oracle discharges from `buildVerifiedInvMap p pc σ am`
+      -- (= `hInv`) via the helper theorem `verifiedBoundsSafe_sound`.
+      have hOracle : safe = true →
+          (∀ dst arr idx ty, p[pc]? = some (.arrLoad dst arr idx ty) →
+            ∀ idxVal, σ idx = .int idxVal → idxVal < arraySizeBv p.arrayDecls arr) ∧
+          (∀ arr idx val ty, p[pc]? = some (.arrStore arr idx val ty) →
+            ∀ idxVal, σ idx = .int idxVal → idxVal < arraySizeBv p.arrayDecls arr) :=
+        fun hBS => verifiedBoundsSafe_sound hPC hBS hInv
+      obtain ⟨s', kEBS, hArmStepsN, hKEBS, hRelOut⟩ := ext_backward_simulation p r.bodyFlat r.layout r.pcMap
+        r.haltS r.divS r.boundsS p.arrayDecls safe hOracle
+        hStep hRel hPC tyCtx spec.wellTypedProg hTS spec.wellTypedLayout
+        p[pc] (Prog.getElem?_eq_getElem hPC)
+        (r.bodyPerPC[pc]'hpcB) hSome spec.regConventionSafeBool spec.isInjectiveBool hCodeAt hPcNext
+        (spec.layoutComplete pc hPC) rfl hNotLib
+      -- Phase D: propagate length-tracked tuple. On .run, kEBS = block length ≥ 1.
+      have hLenPos : 1 ≤ (r.bodyPerPC[pc]'hpcB).length := bodyPerPC_length_pos spec pc hPC
+      refine ⟨s', kEBS, hArmStepsN, ?_, hRelOut, ?haltCond⟩
+      · intro pc' σ' am' hCfg; rw [hKEBS _ _ _ hCfg]; exact hLenPos
+      case haltCond =>
+        intro σ' am' hEq
+        subst hEq
+        -- cfg' = .halt forces p[pc] = .halt via Step inversion, but hHalt says otherwise.
+        cases hStep with
+        | halt hinstr =>
+          have : p[pc] = .halt := by
+            have hGet := Prog.getElem?_eq_getElem hPC
+            rw [hGet] at hinstr; exact Option.some.inj hinstr
+          exact absurd this hHalt
 
 -- ──────────────────────────────────────────────────────────────
 -- Multi-step simulation (main theorem)
@@ -6044,7 +5693,6 @@ private theorem step_run_or_terminal {tyCtx : TyCtx} {p : Prog} {pc : Nat} {σ :
   | floatToInt_typeError _ _ => exact .inr fun _ h => Step.no_step_from_typeError h
   | floatUnary_typeError _ _ => exact .inr fun _ h => Step.no_step_from_typeError h
   | fternop_typeError _ _ => exact .inr fun _ h => Step.no_step_from_typeError h
-  | print _ => exact .inl ⟨_, _, _, rfl, hts⟩
   | printInt _ => exact .inl ⟨_, _, _, rfl, hts⟩
   | printBool _ => exact .inl ⟨_, _, _, rfl, hts⟩
   | printFloat _ => exact .inl ⟨_, _, _, rfl, hts⟩
@@ -6299,8 +5947,7 @@ def formatVerifiedAsm (r : VerifiedAsmResult) (p : Prog) : Except String String 
   ]
   -- Pretty-print init instructions
   let initLines := ppInstrs lbl r.initInstrs.toList
-  -- Pretty-print body with TAC PC labels (uniform for all instructions,
-  -- including print — printCall in bodyPerPC carries pre-computed printf lines)
+  -- Pretty-print body with TAC PC labels (uniform for all instructions)
   let body := (List.range r.bodyPerPC.size).flatMap fun pc =>
     [s!".L{pc}:"] ++ ppInstrs lbl ((r.bodyPerPC[pc]!))
   -- Halt epilogue: spill observable values to stack so they're inspectable from
@@ -6343,23 +5990,6 @@ def formatVerifiedAsm (r : VerifiedAsmResult) (p : Prog) : Except String String 
      ".Lbounds_msg:",
      "  .asciz \"error: array index out of bounds\\n\"",
      ""] ++
-    -- Per-instruction format strings for variadic-print statements (legacy path).
-    -- The .Lfmt:/.Lfmt_float:/.Lname_* labels used by the old auto-dump are
-    -- gone; observable values are spilled to stack at .Lhalt for inspection but
-    -- no longer printed. Output happens only via explicit print* statements.
-    (List.range p.code.size).filterMap (fun pc =>
-      match p.code.getD pc .halt with
-      | .print fmt _ =>
-        -- Re-escape special characters for .asciz directive
-        let escaped := fmt.foldl (fun acc c =>
-          match c with
-          | '\n' => acc ++ "\\n"
-          | '\t' => acc ++ "\\t"
-          | '\\' => acc ++ "\\\\"
-          | '"'  => acc ++ "\\\""
-          | c    => acc ++ c.toString) ""
-        some s!".Lfmt_print_{pc}:\n  .asciz \"{escaped}\""
-      | _ => none) ++
     -- Per-distinct-string entries for printString instructions
     [""] ++
     (((List.range p.code.size).filterMap (fun pc =>

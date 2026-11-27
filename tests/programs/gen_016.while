@@ -35,4 +35,12 @@ if ((v1 >= v3) || (!(v4 == 0))) {
   } else {
     b1 := v0 <= 42
   }
-}
+};
+printString("v0 = "); printInt(v0); printString("\n");
+printString("v1 = "); printInt(v1); printString("\n");
+printString("v2 = "); printInt(v2); printString("\n");
+printString("v3 = "); printInt(v3); printString("\n");
+printString("v4 = "); printInt(v4); printString("\n");
+printString("v5 = "); printInt(v5); printString("\n");
+if (b0) { printString("b0 = 1\n") } else { printString("b0 = 0\n") };
+if (b1) { printString("b1 = 1\n") } else { printString("b1 = 0\n") }

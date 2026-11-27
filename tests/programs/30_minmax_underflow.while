@@ -1,5 +1,9 @@
 var minval : int, maxval : int, s : int, d : int;
-minval := 0 - 9223372036854775808;
+minval := -9223372036854775808;
 maxval := 9223372036854775807;
 s := minval + maxval;
-d := maxval - minval
+d := maxval - minval;
+printString("minval = "); printInt(minval); printString("\n");
+printString("maxval = "); printInt(maxval); printString("\n");
+printString("s = "); printInt(s); printString("\n");
+printString("d = "); printInt(d); printString("\n")

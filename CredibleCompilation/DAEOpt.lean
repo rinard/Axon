@@ -58,7 +58,6 @@ def instrDef (instr : TAC) : Option Var :=
   | .floatUnary x _ _ => some x
   | .fternop x _ _ _ _ => some x
   | .arrLoad x _ _ _ => some x
-  | .print _ _ => none
   | _ => none
 
 /-- Variables used (read) by an instruction. -/
@@ -78,7 +77,6 @@ def instrUse (instr : TAC) : List Var :=
   | .goto _          => []
   | .ifgoto be _     => be.vars
   | .halt            => []
-  | .print _ vs     => vs
   | .printInt v     => [v]
   | .printBool v    => [v]
   | .printFloat v   => [v]
@@ -163,7 +161,6 @@ def isDead (instr : TAC) (liveOut : List Var) : Bool :=
   | .arrLoad _ _ _ _ => false
   | .arrStore _ _ _ _ => false
   | .goto _ | .ifgoto _ _ | .halt => false
-  | .print _ _ => false  -- side effect, never eliminate
   | .printInt _ => false -- side effect, never eliminate
   | .printBool _ => false -- side effect, never eliminate
   | .printFloat _ => false -- side effect, never eliminate

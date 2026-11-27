@@ -223,7 +223,6 @@ def certSuccessor (m : IMap) (instr : TAC) (pc succPC : Nat) : IMap :=
   | .floatToInt x _ => imRemove m x
   | .floatUnary x _ _ => imRemove m x
   | .fternop x _ _ _ _ => imRemove m x
-  | .print _ _ => m
   | .printInt _ => m
   | .printBool _ => m
   | .printFloat _ => m
@@ -1574,10 +1573,6 @@ theorem certSuccessor_sound {p : Prog} {pc pc' : Nat} {σ σ' : Store}
       obtain ⟨rfl⟩ := Option.some.inj h
       simp only [certSuccessor]
       exact imRemove_sound hM fun _ hy => by simp [Store.update, hy]
-  | print h =>
-      rw [hInstr] at h
-      obtain ⟨rfl⟩ := Option.some.inj h
-      simp only [certSuccessor]; exact identity_sound hM
   | printInt h =>
       rw [hInstr] at h
       obtain ⟨rfl⟩ := Option.some.inj h

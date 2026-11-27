@@ -67,7 +67,6 @@ inductive WellTypedInstr (Γ : TyCtx) (decls : List (ArrayName × Nat × VarTy))
   | floatUnary : Γ x = .float → Γ y = .float → WellTypedInstr Γ decls (.floatUnary x op y)
   | fternop : Γ x = .float → Γ a = .float → Γ b = .float → Γ c = .float →
       WellTypedInstr Γ decls (.fternop x op a b c)
-  | print     : WellTypedInstr Γ decls (.print fmt vs)
   | printInt  : Γ v = .int → WellTypedInstr Γ decls (.printInt v)
   | printBool : (Γ v = .bool ∨ Γ v = .int) → WellTypedInstr Γ decls (.printBool v)
   | printFloat : Γ v = .float → WellTypedInstr Γ decls (.printFloat v)
@@ -156,7 +155,6 @@ theorem Step.progress (p : Prog) (pc : Nat) (σ : Store) (am : ArrayMem) (Γ : T
       obtain ⟨fb, hfb⟩ := Value.float_of_typeOf_float (by rw [hts b]; exact hb)
       obtain ⟨fc, hfc⟩ := Value.float_of_typeOf_float (by rw [hts c]; exact hc)
       exact ⟨_, .fternop (hp ▸ hinstr) hfa hfb hfc⟩
-  | .print _ _     => exact ⟨_, .print (hp ▸ hinstr)⟩
   | .printInt _    => exact ⟨_, .printInt (hp ▸ hinstr)⟩
   | .printBool _   => exact ⟨_, .printBool (hp ▸ hinstr)⟩
   | .printFloat _  => exact ⟨_, .printFloat (hp ▸ hinstr)⟩
@@ -308,7 +306,6 @@ theorem Step.progress_untyped (p : Prog) (pc : Nat) (σ : Store) (am : ArrayMem)
         · exact ⟨_, .fternop_typeError (hp ▸ hinstr) (.inr (.inr hc))⟩
       · exact ⟨_, .fternop_typeError (hp ▸ hinstr) (.inr (.inl hb))⟩
     · exact ⟨_, .fternop_typeError (hp ▸ hinstr) (.inl ha)⟩
-  | .print _ _     => exact ⟨_, .print (hp ▸ hinstr)⟩
   | .printInt _    => exact ⟨_, .printInt (hp ▸ hinstr)⟩
   | .printBool _   => exact ⟨_, .printBool (hp ▸ hinstr)⟩
   | .printFloat _  => exact ⟨_, .printFloat (hp ▸ hinstr)⟩
@@ -341,7 +338,6 @@ def checkWellTypedInstr (Γ : TyCtx) (decls : List (ArrayName × Nat × VarTy)) 
   | .floatToInt x y => decide (Γ x = .int) && decide (Γ y = .float)
   | .floatUnary x _ y => decide (Γ x = .float) && decide (Γ y = .float)
   | .fternop x _ a b c => decide (Γ x = .float) && decide (Γ a = .float) && decide (Γ b = .float) && decide (Γ c = .float)
-  | .print _ _    => true
   | .printInt v   => decide (Γ v = .int)
   | .printBool v  => decide (Γ v = .bool) || decide (Γ v = .int)
   | .printFloat v => decide (Γ v = .float)
@@ -406,8 +402,6 @@ theorem checkWellTypedInstr_sound {Γ : TyCtx} {decls : List (ArrayName × Nat �
   | fternop x _ a b c =>
     simp [checkWellTypedInstr, Bool.and_eq_true, decide_eq_true_eq] at h
     exact .fternop h.1.1.1 h.1.1.2 h.1.2 h.2
-  | print _ _ =>
-    exact .print
   | printInt v =>
     simp only [checkWellTypedInstr, decide_eq_true_eq] at h
     exact .printInt h
@@ -451,7 +445,6 @@ theorem checkWellTypedInstr_complete {Γ : TyCtx} {decls : List (ArrayName × Na
   | floatToInt hx hy => simp [checkWellTypedInstr, hx, hy]
   | floatUnary hx hy => simp [checkWellTypedInstr, hx, hy]
   | fternop hx ha hb hc => simp [checkWellTypedInstr, hx, ha, hb, hc]
-  | print => rfl
   | printInt h => simp [checkWellTypedInstr, h]
   | printBool h => rcases h with h | h <;> simp [checkWellTypedInstr, h]
   | printFloat h => simp [checkWellTypedInstr, h]
@@ -549,7 +542,6 @@ theorem type_preservation {Γ : TyCtx} {p : Prog} {pc pc' : Nat} {σ σ' : Store
     rw [this] at hwti
     match hwti with
     | .fternop hx _ _ _ => exact TypedStore.update_typed hts (by simp [Value.typeOf]; exact hx.symm)
-  | print _ => exact hts
   | printInt _ => exact hts
   | printBool _ => exact hts
   | printFloat _ => exact hts
@@ -681,10 +673,6 @@ theorem type_safety {p : Prog} {σ₀ σ' : Store} {am₀ am' : ArrayMem} {Γ : 
       | refl => exact Step.no_typeError_of_wellTyped (am := am) (am' := am) hpc hwtp hts
                   (.fternop_typeError (am := am) hinstr hne)
       | step s _ => exact Step.no_step_from_typeError s
-    | print h =>
-      exact ih _ _ am rfl hc'
-        (hclosed.2 pc _ σ _ am am hpc (Step.print (am := am) h))
-        (type_preservation (am := am) (am' := am) hwtp hts hpc (Step.print (am := am) h))
     | printInt h =>
       exact ih _ _ am rfl hc'
         (hclosed.2 pc _ σ _ am am hpc (Step.printInt (am := am) h))

@@ -61,12 +61,11 @@ private theorem whileToTAC_body_codeAt (prog : Program) :
       (collectLabels prog.body prog.decls.length)).1
       prog.compileToTAC prog.decls.length := by
   intro i hi; exact Program.compileToTAC_body_getElem prog i hi
-/-- **Forward halt** for `prog.compileToTAC`: if the source terminates safely,
+/-- **Forward halt** for `prog.compileToTAC`: if the source terminates,
     `prog.compileToTAC` halts with a matching store. -/
 theorem whileToTAC_halt (prog : Program) (fuel : Nat) (σ' : Store) (am' : ArrayMem)
     (htcs : prog.wellFormed = true)
-    (hinterp : prog.body.interp fuel prog.initStore ArrayMem.init prog.arrayDecls = some (σ', am'))
-    (hsafe : prog.body.safe fuel prog.initStore ArrayMem.init prog.arrayDecls) :
+    (hinterp : prog.body.interp fuel prog.initStore ArrayMem.init prog.arrayDecls = some (σ', am')) :
     ∃ σ_tac, haltsWithResult prog.compileToTAC 0 prog.initStore σ_tac ArrayMem.init am' ∧
       (∀ v, v.isTmp = false → v.isFTmp = false → v.isBTmp = false → σ_tac v = σ' v) := by
   have htc := Program.wellFormed_typeCheck prog htcs
@@ -81,7 +80,7 @@ theorem whileToTAC_halt (prog : Program) (fuel : Nat) (σ' : Store) (am' : Array
   have hinit := Program.compileToTAC_initExec prog (Program.typeCheck_noDups prog htc)
   obtain ⟨σ_tac, hexec, hagree⟩ :=
     compileStmt_correct prog.body fuel prog.initStore σ' ArrayMem.init am' prog.decls.length 0
-      prog.compileToTAC prog.initStore hinterp htmpfree hftmpfree hbtmpfree hNoGoto hsafe htypedv (fun _ _ _ _ => rfl)
+      prog.compileToTAC prog.initStore hinterp htmpfree hftmpfree hbtmpfree hNoGoto htypedv (fun _ _ _ _ => rfl)
       (labels := labels) hcode
   have hhalt_instr : prog.compileToTAC[prog.decls.length +
       (compileStmt prog.body prog.decls.length 0 labels).1.length]? = some .halt := by
@@ -237,77 +236,6 @@ private theorem whileToTAC_no_halt_diverge_unsafe (prog : Program)
 -- § 15. Backward refinement
 -- ============================================================
 
-/-- Specialised `program_behavior` that fixes the initial array memory to
-    `ArrayMem.init` (which is what `has_behavior` always produces). -/
-def program_behavior_init (p : Prog) (σ₀ : Store) (b : Behavior) : Prop :=
-  match b with
-  | .halts σ'       => ∃ am', haltsWithResult p 0 σ₀ σ' ArrayMem.init am'
-  | .errorDiv σ'    => ∃ am', p ⊩ Cfg.run 0 σ₀ ArrayMem.init ⟶* Cfg.errorDiv σ' am'
-  | .errorBounds σ' => ∃ am', p ⊩ Cfg.run 0 σ₀ ArrayMem.init ⟶* Cfg.errorBounds σ' am'
-  | .typeErrors σ'  => ∃ am', p ⊩ Cfg.run 0 σ₀ ArrayMem.init ⟶* Cfg.typeError σ' am'
-  | .diverges       => ∃ f : Nat → Cfg, IsInfiniteExec p f ∧ f 0 = Cfg.run 0 σ₀ ArrayMem.init
-
-/-- `program_behavior_init` implies `program_behavior`. -/
-theorem program_behavior_of_init {p : Prog} {σ₀ : Store} {b : Behavior}
-    (h : program_behavior_init p σ₀ b) : program_behavior p σ₀ b := by
-  cases b with
-  | halts _ => obtain ⟨am', hh⟩ := h; exact ⟨ArrayMem.init, am', hh⟩
-  | errorDiv _ => obtain ⟨am', hh⟩ := h; exact ⟨ArrayMem.init, am', hh⟩
-  | errorBounds _ => obtain ⟨am', hh⟩ := h; exact ⟨ArrayMem.init, am', hh⟩
-  | typeErrors _ => obtain ⟨am', hh⟩ := h; exact ⟨ArrayMem.init, am', hh⟩
-  | diverges => exact h
-
-/-- **`has_behavior` with the initial-`ArrayMem` invariant exposed.**  Every
-    stepClosed TAC program has a well-defined behavior whose witnesses start
-    from `ArrayMem.init`.  Mirrors `has_behavior`'s structure exactly —
-    the by_cases dispatches are identical; only the halts/errors/typeErrors
-    witnesses are packaged into `program_behavior_init` (fixing `am` to
-    `ArrayMem.init`) instead of `program_behavior` (leaving `am`
-    existential). -/
-theorem has_behavior_init (p : Prog) (σ₀ : Store) (hclosed : StepClosedInBounds p) :
-    ∃ b, program_behavior_init p σ₀ b := by
-  -- Local clone of PropChecker's StepsN_to_Steps' (it's private there).
-  have stepsN_to_steps : ∀ {c c' : Cfg} {n : Nat}, StepsN p c c' n → (p ⊩ c ⟶* c') := by
-    intro c c' n h
-    induction n generalizing c with
-    | zero => exact h ▸ .refl
-    | succ n ih => obtain ⟨c'', hs, hm⟩ := h; exact .step hs (ih hm)
-  by_cases h : ∃ n σ' am', StepsN p (Cfg.run 0 σ₀ ArrayMem.init) (Cfg.halt σ' am') n
-  · obtain ⟨n, σ', am', hn⟩ := h
-    exact ⟨.halts σ', am', stepsN_to_steps hn⟩
-  · by_cases hed : ∃ n σ' am', StepsN p (Cfg.run 0 σ₀ ArrayMem.init) (Cfg.errorDiv σ' am') n
-    · obtain ⟨_, σ', am', hn⟩ := hed
-      exact ⟨.errorDiv σ', am', stepsN_to_steps hn⟩
-    · by_cases heb : ∃ n σ' am', StepsN p (Cfg.run 0 σ₀ ArrayMem.init) (Cfg.errorBounds σ' am') n
-      · obtain ⟨_, σ', am', hn⟩ := heb
-        exact ⟨.errorBounds σ', am', stepsN_to_steps hn⟩
-      · by_cases hte : ∃ n σ' am', StepsN p (Cfg.run 0 σ₀ ArrayMem.init) (Cfg.typeError σ' am') n
-        · obtain ⟨_, σ', am', hn⟩ := hte
-          exact ⟨.typeErrors σ', am', stepsN_to_steps hn⟩
-        · -- Diverges: reuse has_behavior's .diverges branch (same construction).
-          have h_run : ∀ n, ∃ pc σ am, StepsN p (Cfg.run 0 σ₀ ArrayMem.init) (Cfg.run pc σ am) n ∧ pc < p.size := by
-            intro n; induction n with
-            | zero => exact ⟨0, σ₀, ArrayMem.init, rfl, hclosed.1⟩
-            | succ n ih =>
-              obtain ⟨pc, σ, am, hn, hpc⟩ := ih
-              obtain ⟨c', hstep⟩ := Step.progress_untyped p pc σ am hpc
-              match c', hstep with
-              | .halt σ' am', s => exact absurd ⟨n+1, σ', am', StepsN_extend hn s⟩ h
-              | .errorDiv σ' am', s => exact absurd ⟨n+1, σ', am', StepsN_extend hn s⟩ hed
-              | .errorBounds σ' am', s => exact absurd ⟨n+1, σ', am', StepsN_extend hn s⟩ heb
-              | .typeError σ' am', s => exact absurd ⟨n+1, σ', am', StepsN_extend hn s⟩ hte
-              | .run pc' σ' am', s => exact ⟨pc', σ', am', StepsN_extend hn s, hclosed.2 pc pc' σ σ' am am' hpc s⟩
-          have g_spec : ∀ n, ∃ c, StepsN p (Cfg.run 0 σ₀ ArrayMem.init) c n ∧ ∃ pc σ am, c = Cfg.run pc σ am := by
-            intro n; obtain ⟨pc, σ, am, hn, _⟩ := h_run n; exact ⟨_, hn, pc, σ, am, rfl⟩
-          let g := fun n => (g_spec n).choose
-          have g_stepsN : ∀ n, StepsN p (Cfg.run 0 σ₀ ArrayMem.init) (g n) n :=
-            fun n => (g_spec n).choose_spec.1
-          refine ⟨.diverges, g, ⟨⟨σ₀, ArrayMem.init, ?_⟩, fun n => ?_⟩, ?_⟩
-          · exact (g_stepsN 0).symm
-          · exact StepsN_det (g_stepsN n) (StepsN_split_last (g_stepsN (n+1))).choose_spec.1 ▸
-              (StepsN_split_last (g_stepsN (n+1))).choose_spec.2
-          · exact (g_stepsN 0).symm
-
 /-- Convert `StepsN` to `RefStepsN`. -/
 private theorem StepsN_to_RefStepsN {p : Prog} {c c' : Cfg} {n : Nat}
     (h : StepsN p c c' n) : RefStepsN p n c c' := by
@@ -361,7 +289,7 @@ private theorem Option.some_of_ne_none {o : Option α} (h : o ≠ none) : ∃ a,
     For halting programs, both store (on non-temporary variables) and array memory match. -/
 theorem whileToTAC_refinement (prog : Program) (htcs : prog.wellFormed = true)
     (b : Behavior)
-    (hbeh : program_behavior_init prog.compileToTAC prog.initStore b) :
+    (hbeh : program_behavior prog.compileToTAC prog.initStore b) :
     match b with
     | .halts σ_tac => ∃ fuel σ' am_h am', prog.interp fuel = some (σ', am') ∧
         haltsWithResult prog.compileToTAC 0 prog.initStore σ_tac ArrayMem.init am_h ∧
@@ -376,7 +304,7 @@ theorem whileToTAC_refinement (prog : Program) (htcs : prog.wellFormed = true)
   have htc := Program.wellFormed_typeCheck prog htcs
   cases b with
   | halts σ_tac =>
-    simp only [program_behavior_init] at hbeh
+    simp only [program_behavior] at hbeh
     obtain ⟨am_h, hhalt⟩ := hbeh
     -- Source either terminates at some fuel or diverges at all fuels
     by_cases hdiv : ∀ fuel, prog.body.interp fuel prog.initStore ArrayMem.init prog.arrayDecls = none
@@ -387,17 +315,14 @@ theorem whileToTAC_refinement (prog : Program) (htcs : prog.wellFormed = true)
       obtain ⟨fuel, hfuel⟩ := hdiv
       obtain ⟨r, hinterp⟩ := Option.some_of_ne_none hfuel
       obtain ⟨σ', am'⟩ := r
-      by_cases hsafe : prog.body.safe fuel prog.initStore ArrayMem.init prog.arrayDecls
-      · -- Source terminates safely → forward halt → determinism gives store+array match
-        obtain ⟨σ_fwd, hhalt_fwd, hagree⟩ :=
-          whileToTAC_halt prog fuel σ' am' htcs hinterp hsafe
-        obtain ⟨heq_σ, heq_am⟩ := haltsWithResult_unique hhalt hhalt_fwd
-        subst heq_σ
-        exact ⟨fuel, σ', am_h, am', hinterp, hhalt, heq_am, hagree⟩
-      · -- not safe → compiled cannot halt → contradiction
-        exact absurd ⟨σ_tac, am_h, hhalt⟩ (whileToTAC_error prog fuel htcs hsafe)
+      -- Forward halt; determinism gives store+array match
+      obtain ⟨σ_fwd, hhalt_fwd, hagree⟩ :=
+        whileToTAC_halt prog fuel σ' am' htcs hinterp
+      obtain ⟨heq_σ, heq_am⟩ := haltsWithResult_unique hhalt hhalt_fwd
+      subst heq_σ
+      exact ⟨fuel, σ', am_h, am', hinterp, hhalt, heq_am, hagree⟩
   | errorDiv σ_e =>
-    simp only [program_behavior_init] at hbeh
+    simp only [program_behavior] at hbeh
     obtain ⟨am_e, herr_d⟩ := hbeh
     have ⟨c_err, hisErr, herr⟩ : ∃ c, c.isError ∧
         (prog.compileToTAC ⊩ Cfg.run 0 prog.initStore ArrayMem.init ⟶* c) :=
@@ -448,7 +373,7 @@ theorem whileToTAC_refinement (prog : Program) (htcs : prog.wellFormed = true)
         obtain ⟨r, hinterp⟩ := Option.some_of_ne_none hfuel
         obtain ⟨σ', am'⟩ := r
         obtain ⟨σ_fwd, hhalt_fwd, _⟩ :=
-          whileToTAC_halt prog fuel σ' am' htcs hinterp (hall fuel)
+          whileToTAC_halt prog fuel σ' am' htcs hinterp
         have halt_terminal : ∀ d, ¬ Step prog.compileToTAC (Cfg.halt σ_fwd am') d :=
           fun _ h => Step.no_step_from_halt h
         have err_terminal : ∀ d, ¬ Step prog.compileToTAC c_err d :=
@@ -456,7 +381,7 @@ theorem whileToTAC_refinement (prog : Program) (htcs : prog.wellFormed = true)
         have heq := Steps.stuck_det hhalt_fwd herr halt_terminal err_terminal
         cases c_err <;> simp [Cfg.isError] at hisErr <;> exact Cfg.noConfusion heq
   | errorBounds σ_e =>
-    simp only [program_behavior_init] at hbeh
+    simp only [program_behavior] at hbeh
     obtain ⟨am_e, herr_b⟩ := hbeh
     have ⟨c_err, hisErr, herr⟩ : ∃ c, c.isError ∧
         (prog.compileToTAC ⊩ Cfg.run 0 prog.initStore ArrayMem.init ⟶* c) :=
@@ -507,7 +432,7 @@ theorem whileToTAC_refinement (prog : Program) (htcs : prog.wellFormed = true)
         obtain ⟨r, hinterp⟩ := Option.some_of_ne_none hfuel
         obtain ⟨σ', am'⟩ := r
         obtain ⟨σ_fwd, hhalt_fwd, _⟩ :=
-          whileToTAC_halt prog fuel σ' am' htcs hinterp (hall fuel)
+          whileToTAC_halt prog fuel σ' am' htcs hinterp
         have halt_terminal : ∀ d, ¬ Step prog.compileToTAC (Cfg.halt σ_fwd am') d :=
           fun _ h => Step.no_step_from_halt h
         have err_terminal : ∀ d, ¬ Step prog.compileToTAC c_err d :=
@@ -515,7 +440,7 @@ theorem whileToTAC_refinement (prog : Program) (htcs : prog.wellFormed = true)
         have heq := Steps.stuck_det hhalt_fwd herr halt_terminal err_terminal
         cases c_err <;> simp [Cfg.isError] at hisErr <;> exact Cfg.noConfusion heq
   | typeErrors σ_te =>
-    simp only [program_behavior_init] at hbeh
+    simp only [program_behavior] at hbeh
     obtain ⟨am_te, hte⟩ := hbeh
     by_cases hdiv : ∀ fuel, prog.body.interp fuel prog.initStore ArrayMem.init prog.arrayDecls = none
     · by_cases hsafe_all : ∀ fuel, prog.body.safe fuel prog.initStore ArrayMem.init prog.arrayDecls
@@ -559,23 +484,15 @@ theorem whileToTAC_refinement (prog : Program) (htcs : prog.wellFormed = true)
       obtain ⟨fuel, hfuel⟩ := hdiv
       obtain ⟨r, hinterp⟩ := Option.some_of_ne_none hfuel
       obtain ⟨σ', am'⟩ := r
-      by_cases hsafe : prog.body.safe fuel prog.initStore ArrayMem.init prog.arrayDecls
-      · obtain ⟨σ_fwd, hhalt_fwd, _⟩ :=
-          whileToTAC_halt prog fuel σ' am' htcs hinterp hsafe
-        have halt_terminal : ∀ d, ¬ Step prog.compileToTAC (Cfg.halt σ_fwd am') d :=
-          fun _ h => Step.no_step_from_halt h
-        have te_terminal : ∀ d, ¬ Step prog.compileToTAC (Cfg.typeError σ_te am_te) d :=
-          fun _ h => Step.no_step_from_typeError h
-        exact Cfg.noConfusion (Steps.stuck_det hhalt_fwd hte halt_terminal te_terminal)
-      · obtain ⟨c_err, hisErr, herr⟩ := whileToTAC_reaches_error prog fuel htcs hsafe
-        have err_terminal : ∀ d, ¬ Step prog.compileToTAC c_err d :=
-          fun _ h => Step.no_step_from_isError hisErr h
-        have te_terminal : ∀ d, ¬ Step prog.compileToTAC (Cfg.typeError σ_te am_te) d :=
-          fun _ h => Step.no_step_from_typeError h
-        have heq := Steps.stuck_det herr hte err_terminal te_terminal
-        cases c_err <;> simp [Cfg.isError] at hisErr <;> exact Cfg.noConfusion heq
+      obtain ⟨σ_fwd, hhalt_fwd, _⟩ :=
+        whileToTAC_halt prog fuel σ' am' htcs hinterp
+      have halt_terminal : ∀ d, ¬ Step prog.compileToTAC (Cfg.halt σ_fwd am') d :=
+        fun _ h => Step.no_step_from_halt h
+      have te_terminal : ∀ d, ¬ Step prog.compileToTAC (Cfg.typeError σ_te am_te) d :=
+        fun _ h => Step.no_step_from_typeError h
+      exact Cfg.noConfusion (Steps.stuck_det hhalt_fwd hte halt_terminal te_terminal)
   | diverges =>
-    simp only [program_behavior_init] at hbeh
+    simp only [program_behavior] at hbeh
     obtain ⟨f, hinf, hf0⟩ := hbeh
     intro fuel
     show prog.body.interp fuel prog.initStore ArrayMem.init prog.arrayDecls = none
@@ -584,23 +501,13 @@ theorem whileToTAC_refinement (prog : Program) (htcs : prog.wellFormed = true)
       by_contra h
       exact hfuel ((interp_none_iff _ _ _ _ _).mpr h)
     obtain ⟨σ', am'⟩ := r
-    by_cases hsafe : prog.body.safe fuel prog.initStore ArrayMem.init prog.arrayDecls
-    · -- safe → forward halt → contradicts infinite exec
-      obtain ⟨σ_fwd, hhalt_fwd, _⟩ :=
-        whileToTAC_halt prog fuel σ' am' htcs hinterp hsafe
-      obtain ⟨k, hk⟩ := hhalt_fwd.to_RefStepsN
-      have hstepsN := inf_exec_to_StepsN hinf (k + 1)
-      rw [hf0] at hstepsN
-      have hstepsR := StepsN_to_RefStepsN hstepsN
-      have hsuffix := RefStepsN.det_prefix hk hstepsR (by omega)
-      have hmk : (k + 1) - k = ((k + 1) - k - 1) + 1 := by omega
-      exact RefStepsN.no_step_halt (hmk ▸ hsuffix)
-    · -- not safe → forward error → contradicts infinite exec
-      obtain ⟨c_err, hisErr, herr⟩ := whileToTAC_reaches_error prog fuel htcs hsafe
-      obtain ⟨k, hk⟩ := herr.to_RefStepsN
-      have hstepsN := inf_exec_to_StepsN hinf (k + 1)
-      rw [hf0] at hstepsN
-      have hstepsR := StepsN_to_RefStepsN hstepsN
-      have hsuffix := RefStepsN.det_prefix hk hstepsR (by omega)
-      have hmk : (k + 1) - k = ((k + 1) - k - 1) + 1 := by omega
-      exact RefStepsN.no_step_error hisErr (hmk ▸ hsuffix)
+    -- Forward halt contradicts the infinite execution
+    obtain ⟨σ_fwd, hhalt_fwd, _⟩ :=
+      whileToTAC_halt prog fuel σ' am' htcs hinterp
+    obtain ⟨k, hk⟩ := hhalt_fwd.to_RefStepsN
+    have hstepsN := inf_exec_to_StepsN hinf (k + 1)
+    rw [hf0] at hstepsN
+    have hstepsR := StepsN_to_RefStepsN hstepsN
+    have hsuffix := RefStepsN.det_prefix hk hstepsR (by omega)
+    have hmk : (k + 1) - k = ((k + 1) - k - 1) + 1 := by omega
+    exact RefStepsN.no_step_halt (hmk ▸ hsuffix)

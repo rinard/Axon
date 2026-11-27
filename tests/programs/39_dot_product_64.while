@@ -13,4 +13,7 @@ while (i < n) {
   dot := dot + A[i] * B[i];
   i := i + 1
 };
-skip
+skip;
+printString("n = "); printInt(n); printString("\n");
+printString("i = "); printInt(i); printString("\n");
+printString("dot = "); printInt(dot); printString("\n")

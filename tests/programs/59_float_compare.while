@@ -1,4 +1,7 @@
 var a : float, b : float, r : int;
 a := 3.5;
 b := 7.0;
-if (a < b) { r := 1 } else { r := 0 }
+if (a < b) { r := 1 } else { r := 0 };
+printString("a = "); printFloat(a); printString("\n");
+printString("b = "); printFloat(b); printString("\n");
+printString("r = "); printInt(r); printString("\n")

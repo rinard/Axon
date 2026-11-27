@@ -1,7 +1,7 @@
 #!/bin/bash
 # Copyright (c) 2026 Martin Rinard
 # Compiler correctness tests: compare While compiler output vs C reference.
-# Usage: ./tests/run_tests.sh
+# Usage: ./tests/run_tests.sh [compiler flags, e.g. -O0]
 #
 # Requires: lake build compiler (While→ARM64 compiler)
 #           cc (C compiler, e.g. clang on macOS)
@@ -11,6 +11,7 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 COMPILER="$PROJECT_DIR/.lake/build/bin/compiler"
+CFLAGS_W=("$@")   # extra flags passed to the While compiler
 PROG_DIR="$SCRIPT_DIR/programs"
 TMP_DIR=$(mktemp -d)
 
@@ -51,7 +52,7 @@ for while_file in "$PROG_DIR"/*.while; do
     while_out="$TMP_DIR/while_${name}.out"
     while_exit=0
 
-    if ! "$COMPILER" "$while_file" -o "$while_bin" 2>"$TMP_DIR/while_${name}.err"; then
+    if ! "$COMPILER" "$while_file" ${CFLAGS_W[@]+"${CFLAGS_W[@]}"} -o "$while_bin" 2>"$TMP_DIR/while_${name}.err"; then
         printf "${RED}FAIL${NC} %-30s (While compilation failed)\n" "$name"
         cat "$TMP_DIR/while_${name}.err" | head -3
         fail=$((fail + 1))
@@ -124,7 +125,7 @@ for while_file in "$PROG_DIR"/bounds_*.while; do
     while_bin="$TMP_DIR/while_${name}"
     while_out="$TMP_DIR/while_${name}.out"
 
-    if ! "$COMPILER" "$while_file" -o "$while_bin" 2>"$TMP_DIR/while_${name}.err"; then
+    if ! "$COMPILER" "$while_file" ${CFLAGS_W[@]+"${CFLAGS_W[@]}"} -o "$while_bin" 2>"$TMP_DIR/while_${name}.err"; then
         printf "${RED}FAIL${NC} %-30s (While compilation failed)\n" "$name"
         fail=$((fail + 1))
         continue

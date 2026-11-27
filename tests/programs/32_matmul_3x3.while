@@ -22,4 +22,10 @@ while (i < n) {
   };
   i := i + 1
 };
-r := C[0] * 100 + C[1] * 10 + C[2]
+r := C[0] * 100 + C[1] * 10 + C[2];
+printString("n = "); printInt(n); printString("\n");
+printString("i = "); printInt(i); printString("\n");
+printString("j = "); printInt(j); printString("\n");
+printString("k = "); printInt(k); printString("\n");
+printString("s = "); printInt(s); printString("\n");
+printString("r = "); printInt(r); printString("\n")

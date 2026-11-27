@@ -304,11 +304,55 @@ def CmpOp.eval : CmpOp → BitVec 64 → BitVec 64 → Bool
 
 inductive FloatBinOp | fadd | fsub | fmul | fdiv | fpow | fmin | fmax deriving Repr, DecidableEq
 
-/-- Evaluate a float binary operation. Opaque in proofs — FP operations
-    are uninterpreted functions over BitVec 64. -/
+/-! Executable implementations of the float operations, attached with
+    `@[implemented_by]`. Proofs see the operations as opaque; compiled code (the
+    checker, `native_decide`, `Program.interp`) runs these. They follow what the
+    emitted AArch64 code computes. Any axiom about an operation must hold for its
+    implementation, or `native_decide` can refute it. -/
+
+/-- Reinterpret 64 bits as an IEEE-754 double (executable implementations only). -/
+@[inline] def bitsToF64 (b : BitVec 64) : Float := Float.ofBits b.toNat.toUInt64
+
+/-- The bits of a double (executable implementations only). -/
+@[inline] def f64ToBits (f : Float) : BitVec 64 := BitVec.ofNat 64 f.toBits.toNat
+
+/-- The default quiet NaN of AArch64: positive, zero payload. -/
+def canonicalNaN : BitVec 64 := 0x7FF8000000000000#64
+
+/-- AArch64 `fminnm` (`isMax = false`) / `fmaxnm` (`isMax = true`): a NaN operand
+    is ignored (both NaN: the first), and `-0 < +0`. -/
+def fminmaxnmImpl (isMax : Bool) (a b : BitVec 64) : BitVec 64 :=
+  let x := bitsToF64 a
+  let y := bitsToF64 b
+  if x.isNaN then (if y.isNaN then a else b)
+  else if y.isNaN then a
+  else if x == y then
+    -- equal values with different bits are ±0: min takes the negative one
+    if isMax then (if a.msb then b else a) else (if a.msb then a else b)
+  else if (x < y) != isMax then a else b
+
+/-- Executable `FloatBinOp.eval`. `fadd` returns `canonicalNaN` for any NaN sum, so
+    it is commutative, as the axiom `FloatBinOp.fadd_comm` states (AArch64 itself
+    returns the first NaN operand; see that axiom). -/
+def floatBinOpImpl : FloatBinOp → BitVec 64 → BitVec 64 → BitVec 64
+  | .fadd, a, b =>
+    let r := bitsToF64 a + bitsToF64 b
+    if r.isNaN then canonicalNaN else f64ToBits r
+  | .fsub, a, b => f64ToBits (bitsToF64 a - bitsToF64 b)
+  | .fmul, a, b => f64ToBits (bitsToF64 a * bitsToF64 b)
+  | .fdiv, a, b => f64ToBits (bitsToF64 a / bitsToF64 b)
+  | .fpow, a, b => f64ToBits (Float.pow (bitsToF64 a) (bitsToF64 b))
+  | .fmin, a, b => fminmaxnmImpl false a b
+  | .fmax, a, b => fminmaxnmImpl true a b
+
+/-- Evaluate a float binary operation. Opaque in proofs (an uninterpreted function
+    over BitVec 64); executable via `floatBinOpImpl`. -/
+@[implemented_by floatBinOpImpl]
 opaque FloatBinOp.eval : FloatBinOp → BitVec 64 → BitVec 64 → BitVec 64
 
-/-- IEEE 754 addition is commutative for all values (including NaN, ±0, ±∞). -/
+/-- Float addition is commutative. True for IEEE 754 values except the choice of NaN result:
+    AArch64 returns the first NaN operand. Intended semantics: the sign and payload of a
+    NaN sum are unspecified. -/
 axiom FloatBinOp.fadd_comm (a b : BitVec 64) :
   FloatBinOp.eval .fadd a b = FloatBinOp.eval .fadd b a
 
@@ -318,22 +362,93 @@ axiom FloatBinOp.fadd_comm (a b : BitVec 64) :
 
 inductive FloatCmpOp | feq | fne | flt | fle deriving Repr, DecidableEq
 
-/-- Evaluate a float comparison. Opaque in proofs — FP comparisons
-    are uninterpreted predicates over BitVec 64. -/
-opaque FloatCmpOp.eval : FloatCmpOp → BitVec 64 → BitVec 64 → Bool
+/-- ARM64 condition codes used by the code generator. -/
+inductive Cond where
+  | eq | ne | lt | le | gt | ge | hs | lo
+  deriving Repr, DecidableEq
 
-/-- Reinterpret 64 bits as an IEEE-754 double. Used only by the executable `@[implemented_by]`
-    for `fcmpFlags` (the ARM `fcmp` flag model); never referenced in proofs. -/
-@[inline] def bitsToF64 (b : BitVec 64) : Float := Float.ofBits b.toNat.toUInt64
+/-- Condition flags set by `cmp`. We store both operands so that
+    signed comparison (`slt`/`sle`) is exact for all 64-bit values. -/
+structure Flags where
+  lhs : BitVec 64
+  rhs : BitVec 64
+  deriving Repr
+
+/-- Evaluate a condition against the flags. -/
+instance : DecidableEq Flags := fun a b =>
+  if h1 : a.lhs = b.lhs then
+    if h2 : a.rhs = b.rhs then isTrue (by cases a; cases b; simp_all)
+    else isFalse (by intro heq; cases heq; exact h2 rfl)
+  else isFalse (by intro heq; cases heq; exact h1 rfl)
+
+def Flags.condHolds (f : Flags) : Cond → Bool
+  | .eq => f.lhs == f.rhs
+  | .ne => f.lhs != f.rhs
+  | .lt => BitVec.slt f.lhs f.rhs
+  | .le => BitVec.sle f.lhs f.rhs
+  | .gt => BitVec.slt f.rhs f.lhs
+  | .ge => BitVec.sle f.rhs f.lhs
+  | .hs => f.rhs ≤ f.lhs
+  | .lo => f.lhs < f.rhs
+
+instance : Inhabited Flags := ⟨Flags.mk 0 0⟩
+
+/-- Flags produced by an AArch64 `fcmp Dn, Dm` (opaque; concrete IEEE-754 behaviour attached
+    via `@[implemented_by]`, exactly like the float binops in `Core`). Real `fcmp` sets NZCV from
+    the IEEE 4-way result (less / equal / greater / unordered). Rather than model NZCV directly, we
+    store a canonical `(lhs, rhs)` pair whose `condHolds` reproduces the AArch64 condition-code
+    outcomes for every `Cond`:
+    * a < b (ordered)  → (0, 1)                 : {ne, lt, le, lo}
+    * a > b (ordered)  → (1, 0)                 : {ne, gt, ge, hs}
+    * a = b            → (0, 0)                 : {eq, le, ge, hs}
+    * unordered (NaN)  → (INT64_MIN, 0)         : {ne, lt, le, hs}  (N≠V and C=1)
+    Storing raw bit patterns (the old model) was wrong: signed comparison of IEEE bits reverses
+    order for negative floats and mishandles NaN/±0. -/
+def fcmpFlagsImpl (a b : BitVec 64) : Flags :=
+  let x := bitsToF64 a
+  let y := bitsToF64 b
+  if x < y then Flags.mk 0 1                                   -- a < b (ordered)
+  else if y < x then Flags.mk 1 0                              -- a > b (ordered)
+  else if x ≤ y then Flags.mk 0 0                              -- a = b (incl. +0/−0)
+  else Flags.mk (BitVec.ofNat 64 0x8000000000000000) 0        -- unordered (NaN)
+
+@[implemented_by fcmpFlagsImpl]
+opaque fcmpFlags : BitVec 64 → BitVec 64 → Flags
+
+/-- Evaluate a float comparison: the AArch64 condition after `fcmp a, b`.
+    `flt`/`fle` use `lt`/`le`, which hold when the comparison is unordered, so
+    `<`, `<=`, `>`, `>=` are true if either operand is NaN (IEEE 754 makes them
+    false). This is the intended semantics; `==`/`!=` follow IEEE. -/
+def FloatCmpOp.eval (op : FloatCmpOp) (a b : BitVec 64) : Bool :=
+  (fcmpFlags a b).condHolds
+    (match op with | .feq => .eq | .fne => .ne | .flt => .lt | .fle => .le)
 
 -- IEEE 754 flip axioms removed: no longer needed with Expr operands in BoolExpr
 
-/-- Convert a signed integer (BitVec 64) to float (BitVec 64).
-    Opaque — corresponds to ARM64 `scvtf`. -/
+/-- AArch64 `scvtf`: signed 64-bit integer to double, rounded to nearest. -/
+def intToFloatImpl (b : BitVec 64) : BitVec 64 :=
+  let i := b.toInt
+  f64ToBits (if i ≥ 0 then i.toNat.toUInt64.toFloat else -((-i).toNat.toUInt64.toFloat))
+
+/-- AArch64 `fcvtzs`: double to signed 64-bit integer, rounding toward zero,
+    saturating, NaN to 0. -/
+def floatToIntImpl (b : BitVec 64) : BitVec 64 :=
+  let x := bitsToF64 b
+  if x.isNaN then 0
+  else if x ≥ 9223372036854775808.0 then BitVec.ofInt 64 (2 ^ 63 - 1)
+  else if x ≤ -9223372036854775808.0 then BitVec.ofInt 64 (-(2 ^ 63))
+  else
+    let n : Int := x.abs.toUInt64.toNat
+    BitVec.ofInt 64 (if x < 0 then -n else n)
+
+/-- Convert a signed integer (BitVec 64) to float (BitVec 64): ARM64 `scvtf`.
+    Opaque in proofs; executable via `intToFloatImpl`. -/
+@[implemented_by intToFloatImpl]
 opaque intToFloatBv : BitVec 64 → BitVec 64
 
-/-- Convert a float (BitVec 64) to signed integer (BitVec 64).
-    Opaque — corresponds to ARM64 `fcvtzs`. -/
+/-- Convert a float (BitVec 64) to signed integer (BitVec 64): ARM64 `fcvtzs`.
+    Opaque in proofs; executable via `floatToIntImpl`. -/
+@[implemented_by floatToIntImpl]
 opaque floatToIntBv : BitVec 64 → BitVec 64
 
 /-- Float unary intrinsic operations. Each is opaque in proofs. -/
@@ -350,7 +465,24 @@ def FloatUnaryOp.isNative : FloatUnaryOp → Bool
   | .sqrt | .abs | .neg => true
   | .exp | .sin | .cos | .tan | .log | .log2 | .log10 | .round => false
 
-/-- Evaluate a float unary op. Opaque — each is an uninterpreted function over BitVec 64. -/
+/-- Executable `FloatUnaryOp.eval`: the native instruction (`fsqrt`, `fabs`, `fneg`)
+    or the C library function the compiled code calls. -/
+def floatUnaryOpImpl : FloatUnaryOp → BitVec 64 → BitVec 64
+  | .exp, a => f64ToBits (bitsToF64 a).exp
+  | .sqrt, a => f64ToBits (bitsToF64 a).sqrt
+  | .sin, a => f64ToBits (bitsToF64 a).sin
+  | .cos, a => f64ToBits (bitsToF64 a).cos
+  | .tan, a => f64ToBits (bitsToF64 a).tan
+  | .log, a => f64ToBits (bitsToF64 a).log
+  | .log2, a => f64ToBits (bitsToF64 a).log2
+  | .log10, a => f64ToBits (bitsToF64 a).log10
+  | .abs, a => f64ToBits (bitsToF64 a).abs
+  | .neg, a => f64ToBits (-(bitsToF64 a))
+  | .round, a => f64ToBits (bitsToF64 a).round
+
+/-- Evaluate a float unary op. Opaque in proofs (an uninterpreted function over
+    BitVec 64); executable via `floatUnaryOpImpl`. -/
+@[implemented_by floatUnaryOpImpl]
 opaque FloatUnaryOp.eval : FloatUnaryOp → BitVec 64 → BitVec 64
 
 /-- Ternary floating-point operations (fused multiply-add / multiply-subtract). -/
@@ -358,6 +490,8 @@ inductive FloatTernOp | fmadd | fmsub deriving Repr, DecidableEq
 
 /-- Evaluate a float ternary op using the two-rounding model.
     fmadd: a + b*c,  fmsub: a - b*c  (each sub-op rounds separately).
+    Intended semantics: the emitted ARM `fmadd`/`fmsub` rounds once, so a fused
+    result can differ in the last bit from the unfused (`-O0`) one.
     NOT opaque — proofs need to unfold this to match ARM step rules. -/
 def FloatTernOp.eval : FloatTernOp → BitVec 64 → BitVec 64 → BitVec 64 → BitVec 64
   | .fmadd, a, b, c => FloatBinOp.eval .fadd a (FloatBinOp.eval .fmul b c)

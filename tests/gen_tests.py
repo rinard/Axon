@@ -281,7 +281,13 @@ def emit_while(prog):
     )
     arr_decls = ", ".join(f"{a}[{ARRAY_SIZE}] : int" for a in ARRAY_NAMES)
     body = prog.to_while("")
-    return f"var {decls};\narray {arr_decls};\n{body}\n"
+    # Print every variable in the C reference's format (`name = value`, bools as 0/1).
+    prints = ";\n".join(
+        [f'printString("{v} = "); printInt({v}); printString("\\n")' for v in INT_VARS] +
+        [f'if ({v}) {{ printString("{v} = 1\\n") }} else {{ printString("{v} = 0\\n") }}'
+         for v in BOOL_VARS]
+    )
+    return f"var {decls};\narray {arr_decls};\n{body};\n{prints}\n"
 
 def emit_c(prog):
     int_decls = ", ".join(f"{v} = 0" for v in INT_VARS)

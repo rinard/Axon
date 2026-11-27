@@ -1289,98 +1289,10 @@ private theorem isSafe_of_safe_bool (sb : SBool) (σ : Store) (am : ArrayMem) (d
   | fcmp _ a b => simp [SBool.safe] at h; simp [SBool.isSafe, isSafe_of_safe_expr a σ am decls h.1, isSafe_of_safe_expr b σ am decls h.2]
 
 -- ============================================================
--- § 10b. compileExprs helpers (for print statement)
--- ============================================================
-
-/-- All expressions in a list compile correctly: the generated code executes as a
-    `FragExec`. The final store agrees with `σ_tac` on non-temp vars and on
-    temp indices below `nextTmp`. -/
-private theorem compileExprs_correct (args : List SExpr) (offset nextTmp : Nat)
-    (σ σ_tac : Store) (am : ArrayMem) (p : Prog)
-    (htf : ∀ v ∈ args.flatMap SExpr.freeVars, v.isTmp = false)
-    (hftf : ∀ v ∈ args.flatMap SExpr.freeVars, v.isFTmp = false)
-    (htbf : ∀ v ∈ args.flatMap SExpr.freeVars, v.isBTmp = false)
-    (htypedv : ∀ e ∈ args, e.typedVars σ am)
-    (hsafe : ∀ e ∈ args, e.safe σ am p.arrayDecls)
-    (hagree : ∀ v, v.isTmp = false → v.isFTmp = false → v.isBTmp = false → σ_tac v = σ v)
-    (hcode : RC.CodeAt (compileExprs args offset nextTmp).1 p offset) :
-    ∃ σ', FragExec p offset σ_tac (offset + (compileExprs args offset nextTmp).1.length) σ' am am ∧
-      (∀ v, v.isTmp = false → v.isFTmp = false → v.isBTmp = false → σ' v = σ_tac v) ∧
-      (∀ k, k < nextTmp → σ' (tmpName k) = σ_tac (tmpName k)) ∧
-      (∀ k, k < nextTmp → σ' (ftmpName k) = σ_tac (ftmpName k)) ∧
-      (∀ k, k < nextTmp → σ' (btmpName k) = σ_tac (btmpName k)) := by
-  induction args generalizing offset nextTmp σ_tac with
-  | nil =>
-    simp only [compileExprs, List.length_nil, Nat.add_zero]
-    exact ⟨σ_tac, FragExec.rfl' _ _ _ _, fun _ _ _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl⟩
-  | cons e rest ih =>
-    simp only [compileExprs] at hcode ⊢
-    generalize hre : compileExpr e offset nextTmp = re at hcode ⊢
-    obtain ⟨codeE, ve, tmp1⟩ := re
-    generalize hrrest : compileExprs rest (offset + codeE.length) tmp1 = rrest at hcode ⊢
-    obtain ⟨codeRest, vsRest, tmp2⟩ := rrest
-    simp only [] at hcode ⊢
-    have htf_e : ∀ v ∈ e.freeVars, v.isTmp = false :=
-      fun v hv => htf v (List.mem_flatMap.mpr ⟨e, .head rest, hv⟩)
-    have hftf_e : ∀ v ∈ e.freeVars, v.isFTmp = false :=
-      fun v hv => hftf v (List.mem_flatMap.mpr ⟨e, .head rest, hv⟩)
-    have htbf_e : ∀ v ∈ e.freeVars, v.isBTmp = false :=
-      fun v hv => htbf v (List.mem_flatMap.mpr ⟨e, .head rest, hv⟩)
-    have htf_rest : ∀ v ∈ (rest.flatMap SExpr.freeVars), v.isTmp = false :=
-      fun v hv => htf v (List.mem_flatMap.mpr
-        (let ⟨e', he', hv'⟩ := List.mem_flatMap.mp hv; ⟨e', .tail e he', hv'⟩))
-    have hftf_rest : ∀ v ∈ (rest.flatMap SExpr.freeVars), v.isFTmp = false :=
-      fun v hv => hftf v (List.mem_flatMap.mpr
-        (let ⟨e', he', hv'⟩ := List.mem_flatMap.mp hv; ⟨e', .tail e he', hv'⟩))
-    have htbf_rest : ∀ v ∈ (rest.flatMap SExpr.freeVars), v.isBTmp = false :=
-      fun v hv => htbf v (List.mem_flatMap.mpr
-        (let ⟨e', he', hv'⟩ := List.mem_flatMap.mp hv; ⟨e', .tail e he', hv'⟩))
-    have hcodeE : RC.CodeAt (compileExpr e offset nextTmp).1 p offset := by
-      rw [hre]; exact hcode.left
-    have hcodeRest : RC.CodeAt (compileExprs rest (offset + codeE.length) tmp1).1 p
-        (offset + codeE.length) := by rw [hrrest]; exact hcode.right
-    obtain ⟨σ_e, hexec_e, _, hntmp_e, hprev_e, hfprev_e, hbprev_e⟩ :=
-      compileExpr_correct e offset nextTmp σ σ_tac am p htf_e hftf_e htbf_e
-        (htypedv e (.head rest))
-        (hsafe e (.head rest))
-        hagree hcodeE
-    rw [hre] at hexec_e; simp at hexec_e
-    -- σ_e agrees with σ on source vars
-    have hagree_e : ∀ v, v.isTmp = false → v.isFTmp = false → v.isBTmp = false → σ_e v = σ v := by
-      intro v hv1 hv2 hv3; rw [hntmp_e v hv1 hv2 hv3]; exact hagree v hv1 hv2 hv3
-    have htypedv_rest : ∀ e' ∈ rest, e'.typedVars σ am :=
-      fun e' he' => htypedv e' (.tail e he')
-    have hsafe_rest : ∀ e' ∈ rest, e'.safe σ am p.arrayDecls :=
-      fun e' he' => hsafe e' (.tail e he')
-    have hge : nextTmp ≤ tmp1 := by
-      have := compileExpr_nextTmp_ge e offset nextTmp; rw [hre] at this; simpa using this
-    obtain ⟨σ_rest, hexec_rest, hntmp_rest, hprev_rest, hfprev_rest, hbprev_rest⟩ :=
-      ih (offset + codeE.length) tmp1 σ_e htf_rest hftf_rest htbf_rest htypedv_rest hsafe_rest
-        hagree_e hcodeRest
-    rw [hrrest] at hexec_rest; simp at hexec_rest
-    refine ⟨σ_rest, ?_, ?_, ?_, ?_, ?_⟩
-    · -- FragExec: chain e-block and rest-block
-      have htrans := FragExec.trans' hexec_e hexec_rest
-      show FragExec p offset σ_tac (offset + (codeE ++ codeRest).length) σ_rest am am
-      rw [List.length_append, ← Nat.add_assoc]; exact htrans
-    · -- Non-temp vars: chain hntmp_rest ∘ hntmp_e
-      intro v hv1 hv2 hv3
-      rw [hntmp_rest v hv1 hv2 hv3, hntmp_e v hv1 hv2 hv3]
-    · -- tmpName k preserved for k < nextTmp
-      intro k hk
-      rw [hprev_rest k (by omega), hprev_e k hk]
-    · -- ftmpName k preserved for k < nextTmp
-      intro k hk
-      rw [hfprev_rest k (by omega), hfprev_e k hk]
-    · -- btmpName k preserved for k < nextTmp
-      intro k hk
-      rw [hbprev_rest k (by omega), hbprev_e k hk]
-
--- ============================================================
 -- § 11. Statement compilation correctness
 -- ============================================================
 
-theorem compileStmt_correct (s : Stmt) (fuel : Nat) (σ σ' : Store) (am am' : ArrayMem)
+theorem compileStmt_correct_of_safe (s : Stmt) (fuel : Nat) (σ σ' : Store) (am am' : ArrayMem)
     (offset nextTmp : Nat) (p : Prog) (σ_tac : Store)
     (hinterp : s.interp fuel σ am p.arrayDecls = some (σ', am'))
     (htmpfree : s.tmpFree)
@@ -1408,29 +1320,6 @@ theorem compileStmt_correct (s : Stmt) (fuel : Nat) (σ σ' : Store) (am am' : A
     exact ⟨σ_tac, FragExec.rfl' _ _ _ _, hagree⟩
   | goto _ => exact absurd hNoGoto (by simp [Stmt.noGoto])
   | ifgoto b _ => exact absurd hNoGoto (by simp [Stmt.noGoto])
-  | print fmt args =>
-    simp only [Stmt.interp] at hinterp
-    split at hinterp
-    · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Option.some.inj hinterp)
-      simp only [Stmt.safe] at hsafe
-      simp only [Stmt.typedVars] at htypedv
-      dsimp only [compileStmt] at hcode ⊢
-      generalize hrc : compileExprs args offset nextTmp = rc at hcode ⊢
-      obtain ⟨allCode, allVars, tmp'⟩ := rc; simp only [] at hcode ⊢
-      have hcodeExprs : RC.CodeAt (compileExprs args offset nextTmp).1 p offset := by
-        rw [hrc]; exact hcode.left
-      obtain ⟨σ_exprs, hexec_exprs, hntmp, _, _, _⟩ :=
-        compileExprs_correct args offset nextTmp σ σ_tac am p htmpfree hftmpfree hbtmpfree htypedv hsafe hagree hcodeExprs
-      rw [hrc] at hexec_exprs; simp only [] at hexec_exprs
-      have hprint_instr : p[offset + allCode.length]? = some (.print fmt allVars) :=
-        hcode.right.head
-      have hexec_print := FragExec.single_print (am := am) hprint_instr (σ := σ_exprs)
-      refine ⟨σ_exprs, ?_, fun v hv1 hv2 hv3 => by rw [hntmp v hv1 hv2 hv3]; exact hagree v hv1 hv2 hv3⟩
-      have htrans := FragExec.trans' hexec_exprs hexec_print
-      show FragExec p offset σ_tac (offset + (allCode ++ [TAC.print fmt allVars]).length) σ_exprs am am
-      simp only [List.length_append, List.length_cons, List.length_nil, Nat.add_zero]
-      exact htrans
-    · simp at hinterp
   | printInt e =>
     simp only [Stmt.interp] at hinterp
     split at hinterp
@@ -2316,6 +2205,27 @@ theorem compileStmt_correct (s : Stmt) (fuel : Nat) (σ σ' : Store) (am am' : A
       rw [hlen]; exact h123
     · intro v hv1 hv2 hv3; rw [hntmp_val v hv1 hv2 hv3, hntmp_idx v hv1 hv2 hv3]; exact hagree v hv1 hv2 hv3
 
+/-- Forward correctness of `compileStmt`: a terminating source statement runs its
+    compiled fragment to the end with a matching store. Safety is not a premise:
+    `Stmt.interp_some_implies_safe` derives it from `hinterp`. -/
+theorem compileStmt_correct (s : Stmt) (fuel : Nat) (σ σ' : Store) (am am' : ArrayMem)
+    (offset nextTmp : Nat) (p : Prog) (σ_tac : Store)
+    (hinterp : s.interp fuel σ am p.arrayDecls = some (σ', am'))
+    (htmpfree : s.tmpFree)
+    (hftmpfree : s.ftmpFree)
+    (hbtmpfree : s.btmpFree)
+    (hNoGoto : s.noGoto)
+    (htypedv : s.typedVars fuel σ am p.arrayDecls)
+    (hagree : ∀ v, v.isTmp = false → v.isFTmp = false → v.isBTmp = false → σ_tac v = σ v)
+    (labels : List (String × Nat) := [])
+    (hcode : RC.CodeAt (compileStmt s offset nextTmp labels).1 p offset) :
+    ∃ σ_tac', FragExec p offset σ_tac
+        (offset + (compileStmt s offset nextTmp labels).1.length) σ_tac' am am' ∧
+      (∀ v, v.isTmp = false → v.isFTmp = false → v.isBTmp = false → σ_tac' v = σ' v) :=
+  compileStmt_correct_of_safe s fuel σ σ' am am' offset nextTmp p σ_tac hinterp htmpfree
+    hftmpfree hbtmpfree hNoGoto (Stmt.interp_some_implies_safe s fuel σ σ' am am' _ hinterp)
+    htypedv hagree labels hcode
+
 -- ============================================================
 -- § 12. Top-level correctness theorem
 -- ============================================================
@@ -2326,7 +2236,6 @@ theorem compileStmtToProg_correct (s : Stmt) (fuel : Nat) (σ σ' : Store)
     (hftmpfree : s.ftmpFree)
     (hbtmpfree : s.btmpFree)
     (hNoGoto : s.noGoto)
-    (hsafe : s.safe fuel σ ArrayMem.init (compileStmtToProg s).arrayDecls)
     (htypedv : s.typedVars fuel σ ArrayMem.init (compileStmtToProg s).arrayDecls) :
     ∃ σ_tac am_h am_h', haltsWithResult (compileStmtToProg s) 0 σ σ_tac am_h am_h' ∧
       (∀ v, v.isTmp = false → v.isFTmp = false → v.isBTmp = false → σ_tac v = σ' v) := by
@@ -2335,7 +2244,7 @@ theorem compileStmtToProg_correct (s : Stmt) (fuel : Nat) (σ σ' : Store)
     exact List.getElem?_append_left hi
   obtain ⟨σ_tac, hexec, hagree⟩ :=
     compileStmt_correct s fuel σ σ' ArrayMem.init ArrayMem.init 0 0 (compileStmtToProg s) σ
-      hinterp htmpfree hftmpfree hbtmpfree hNoGoto hsafe htypedv (fun _ _ _ _ => rfl) (labels := []) hcode
+      hinterp htmpfree hftmpfree hbtmpfree hNoGoto htypedv (fun _ _ _ _ => rfl) (labels := []) hcode
   simp only [Nat.zero_add] at hexec
   have hhalt : (compileStmtToProg s)[(compileStmt s 0 0).1.length]? = some .halt := by
     unfold compileStmtToProg; simp only [Prog.ofCode, Prog.getElem?_code, List.getElem?_toArray]

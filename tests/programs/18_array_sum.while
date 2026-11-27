@@ -11,4 +11,7 @@ i := 0;
 while (i < n) {
   s := s + A[i];
   i := i + 1
-}
+};
+printString("n = "); printInt(n); printString("\n");
+printString("i = "); printInt(i); printString("\n");
+printString("s = "); printInt(s); printString("\n")

@@ -3,4 +3,5 @@ array A[1024] : int;
 A[0] := 100;
 A[0] := 200;
 A[0] := 300;
-x := A[0]
+x := A[0];
+printString("x = "); printInt(x); printString("\n")

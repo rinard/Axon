@@ -29,4 +29,8 @@ while (i < n) {
   };
   i := i + 1
 };
-skip
+skip;
+printString("n = "); printInt(n); printString("\n");
+printString("i = "); printInt(i); printString("\n");
+printString("j = "); printInt(j); printString("\n");
+printString("checksum = "); printInt(checksum); printString("\n")

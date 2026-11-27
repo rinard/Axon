@@ -1,3 +1,5 @@
 var x : int, y : int;
 x := 4294967296;
-y := x * x
+y := x * x;
+printString("x = "); printInt(x); printString("\n");
+printString("y = "); printInt(y); printString("\n")

@@ -45,7 +45,6 @@ inductive TAC where
   | floatToInt : Var → Var → TAC                          -- x := floatToInt(y)
   | floatUnary : Var → FloatUnaryOp → Var → TAC            -- x := op(y) (float)
   | fternop  : Var → FloatTernOp → Var → Var → Var → TAC -- x := op(a, b, c) (float ternary)
-  | print     : String → List Var → TAC                   -- print fmt_string [args]
   | printInt  : Var → TAC                                 -- printInt(v): bl _printInt with v in x0
   | printBool : Var → TAC                                 -- printBool(v): bl _printBool with v in x0
   | printFloat : Var → TAC                                -- printFloat(v): bl _printFloat with v in d0
@@ -68,7 +67,6 @@ def TAC.vars : TAC → List Var
   | .goto _             => []
   | .ifgoto be _        => be.vars
   | .halt               => []
-  | .print _ vs         => vs
   | .printInt v         => [v]
   | .printBool v        => [v]
   | .printFloat v       => [v]
@@ -83,7 +81,6 @@ def TAC.hasSimpleOps : TAC → Bool
 def TAC.isScalar : TAC → Bool
   | .const .. | .copy .. | .binop .. | .boolop .. | .goto .. | .ifgoto .. | .halt => true
   | .fbinop .. | .intToFloat .. | .floatToInt .. | .floatUnary .. | .fternop .. => true
-  | .print .. => true
   | .printInt .. => true
   | .printBool .. => true
   | .printFloat .. => true
@@ -295,9 +292,8 @@ inductive Step (p : Prog) : Cfg → Cfg → Prop where
       (σ a).typeOf ≠ .float ∨ (σ b).typeOf ≠ .float ∨ (σ c).typeOf ≠ .float →
       Step p (.run pc σ am) (.typeError σ am)
 
-  | print : p[pc]? = some (.print fmt vs) →
-      Step p (.run pc σ am) (.run (pc + 1) σ am)
-
+  -- Prints: output is not modeled, so it is outside the verified guarantee (a known
+  -- limitation); a print only advances the pc.
   | printInt : p[pc]? = some (.printInt v) →
       Step p (.run pc σ am) (.run (pc + 1) σ am)
 
@@ -323,7 +319,6 @@ def TAC.successors (instr : TAC) (pc : Label) : List Label :=
   | .goto l        => [l]
   | .ifgoto _ l    => [l, pc + 1]
   | .halt          => []
-  | .print _ _     => [pc + 1]
   | .printInt _    => [pc + 1]
   | .printBool _   => [pc + 1]
   | .printFloat _  => [pc + 1]
@@ -349,7 +344,6 @@ theorem Step.mem_successors {p : Prog} {pc pc' : Nat} {σ σ' : Store} {am am' :
   | floatToInt h _     => exact ⟨_, h, by simp [TAC.successors]⟩
   | floatUnary h _     => exact ⟨_, h, by simp [TAC.successors]⟩
   | fternop h _ _ _    => exact ⟨_, h, by simp [TAC.successors]⟩
-  | print h            => exact ⟨_, h, by simp [TAC.successors]⟩
   | printInt h         => exact ⟨_, h, by simp [TAC.successors]⟩
   | printBool h        => exact ⟨_, h, by simp [TAC.successors]⟩
   | printFloat h       => exact ⟨_, h, by simp [TAC.successors]⟩
@@ -556,7 +550,6 @@ theorem Step.store_congr {p : Prog} {pc : Nat} {σ τ : Store} {am : ArrayMem} {
     · rcases hr with hm | hr
       · right; left; simp [Value.typeOf] at hm ⊢; rwa [← hagree]
       · right; right; simp [Value.typeOf] at hr ⊢; rwa [← hagree]
-  | print h     => exact ⟨_, .print h⟩
   | printInt h  => exact ⟨_, .printInt h⟩
   | printBool h => exact ⟨_, .printBool h⟩
   | printFloat h => exact ⟨_, .printFloat h⟩

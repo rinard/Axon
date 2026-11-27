@@ -10,4 +10,6 @@ while (i < 4) {
   A[i] := A[i] * factor;
   i := i + 1
 };
-factor := A[0] + A[1] + A[2] + A[3]
+factor := A[0] + A[1] + A[2] + A[3];
+printString("factor = "); printFloat(factor); printString("\n");
+printString("i = "); printInt(i); printString("\n")

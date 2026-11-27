@@ -58,7 +58,6 @@ def Stmt.allVars : Stmt → List Var
   | .label _ => []
   | .goto _ => []
   | .ifgoto b _ => b.freeVars
-  | .print _ args => args.flatMap SExpr.freeVars
   | .printInt e => e.freeVars
   | .printBool b => b.freeVars
   | .printFloat e => e.freeVars
@@ -71,7 +70,7 @@ def Stmt.btmpFree (s : Stmt) : Prop := ∀ v ∈ s.allVars, v.isBTmp = false
 /-- A statement contains no goto/ifgoto. -/
 def Stmt.noGoto : Stmt → Prop
   | .skip | .assign .. | .bassign .. | .arrWrite .. | .barrWrite ..
-  | .fassign .. | .farrWrite .. | .label .. | .print ..
+  | .fassign .. | .farrWrite .. | .label ..
   | .printInt .. | .printBool .. | .printFloat .. | .printString .. => True
   | .goto .. => False
   | .ifgoto .. => False
@@ -439,21 +438,6 @@ theorem Stmt.interp_tmpAgree (s : Stmt) (fuel : Nat) (σ τ : Store) (am : Array
       refine ⟨τ, am, ?_, hagree, rfl⟩
       simp only [Stmt.interp]; rw [← hsafe]; simp [‹_ = true›]
     · simp at h
-  | print fmt args =>
-    simp only [Stmt.interp] at h
-    split at h
-    · obtain ⟨rfl, rfl⟩ := h
-      unfold Stmt.tmpFree Stmt.allVars at htf
-      refine ⟨τ, am, ?_, hagree, rfl⟩
-      simp only [Stmt.interp]
-      have : (args.all fun e => e.isSafe τ am decls) = true := by
-        rw [List.all_eq_true]
-        intro e he
-        have := (List.all_eq_true.mp ‹_ = true›) e he
-        rwa [SExpr.isSafe_tmpAgree e σ τ am decls hagree
-          (fun v hv => htf v (List.mem_flatMap.mpr ⟨e, he, hv⟩))] at this
-      simp [this]
-    · simp at h
   | printInt e =>
     simp only [Stmt.interp] at h
     split at h
@@ -550,7 +534,6 @@ def Stmt.safe (fuel : Nat) (σ : Store) (am : ArrayMem)
   | .label _ => True
   | .goto _ => True
   | .ifgoto b _ => b.safe σ am decls
-  | .print _ args => ∀ e ∈ args, e.safe σ am decls
   | .printInt e => e.safe σ am decls
   | .printBool b => b.safe σ am decls
   | .printFloat e => e.safe σ am decls
@@ -707,14 +690,6 @@ theorem Stmt.interp_some_implies_safe (s : Stmt) (fuel : Nat)
     split at h
     · simp only [Stmt.safe]; exact SBool.isSafe_implies_safe b σ am decls ‹_›
     · simp at h
-  | print fmt args =>
-    intro h; simp only [Stmt.interp] at h
-    split at h <;> simp at h
-    rename_i hs
-    simp only [Stmt.safe]
-    intro e he
-    exact SExpr.isSafe_implies_safe e σ am decls
-      (List.all_eq_true.mp hs e he)
   | printInt e =>
     intro h; simp only [Stmt.interp] at h
     split at h <;> simp at h
@@ -824,22 +799,6 @@ def SBool.unsafeBounds (σ : Store) (am : ArrayMem)
   | .fcmp _ a b =>
       a.unsafeBounds σ am decls ∨ (a.safe σ am decls ∧ b.unsafeBounds σ am decls)
 
-/-- First-error-wins lifts of the `SExpr` unsafe predicates to `List SExpr`.
-    Used by the `Stmt.print` case (variadic print evaluates args left-to-right). -/
-def SExpr.listUnsafeDiv (σ : Store) (am : ArrayMem)
-    (decls : List (ArrayName × Nat × VarTy)) : List SExpr → Prop
-  | [] => False
-  | e :: rest =>
-      e.unsafeDiv σ am decls ∨
-      (e.safe σ am decls ∧ SExpr.listUnsafeDiv σ am decls rest)
-
-def SExpr.listUnsafeBounds (σ : Store) (am : ArrayMem)
-    (decls : List (ArrayName × Nat × VarTy)) : List SExpr → Prop
-  | [] => False
-  | e :: rest =>
-      e.unsafeBounds σ am decls ∨
-      (e.safe σ am decls ∧ SExpr.listUnsafeBounds σ am decls rest)
-
 def Stmt.unsafeDiv (fuel : Nat) (σ : Store) (am : ArrayMem)
     (decls : List (ArrayName × Nat × VarTy)) : Stmt → Prop
   | .skip => False
@@ -877,7 +836,6 @@ def Stmt.unsafeDiv (fuel : Nat) (σ : Store) (am : ArrayMem)
   | .label _ => False
   | .goto _ => False
   | .ifgoto b _ => b.unsafeDiv σ am decls
-  | .print _ args => SExpr.listUnsafeDiv σ am decls args
   | .printInt e => e.unsafeDiv σ am decls
   | .printBool b => b.unsafeDiv σ am decls
   | .printFloat e => e.unsafeDiv σ am decls
@@ -929,7 +887,6 @@ def Stmt.unsafeBounds (fuel : Nat) (σ : Store) (am : ArrayMem)
   | .label _ => False
   | .goto _ => False
   | .ifgoto b _ => b.unsafeBounds σ am decls
-  | .print _ args => SExpr.listUnsafeBounds σ am decls args
   | .printInt e => e.unsafeBounds σ am decls
   | .printBool b => b.unsafeBounds σ am decls
   | .printFloat e => e.unsafeBounds σ am decls
@@ -1086,30 +1043,6 @@ theorem SBool.unsafeDiv_unsafeBounds_disjoint (sb : SBool) (σ : Store)
     have hb := SExpr.unsafeDiv_unsafeBounds_disjoint b σ am decls
     tauto
 
-theorem SExpr.listSafe_iff_not_unsafe (args : List SExpr) (σ : Store) (am : ArrayMem)
-    (decls : List (ArrayName × Nat × VarTy)) :
-    (∀ e ∈ args, e.safe σ am decls) ↔
-      ¬ SExpr.listUnsafeDiv σ am decls args ∧ ¬ SExpr.listUnsafeBounds σ am decls args := by
-  induction args with
-  | nil => simp [SExpr.listUnsafeDiv, SExpr.listUnsafeBounds]
-  | cons e rest ih =>
-    simp only [List.mem_cons, forall_eq_or_imp, SExpr.listUnsafeDiv, SExpr.listUnsafeBounds,
-               SExpr.safe_iff_not_unsafe e σ am decls, ih,
-               not_or, not_and, Decidable.not_not]
-    tauto
-
-theorem SExpr.listUnsafeDiv_listUnsafeBounds_disjoint (args : List SExpr) (σ : Store)
-    (am : ArrayMem) (decls : List (ArrayName × Nat × VarTy)) :
-    ¬ (SExpr.listUnsafeDiv σ am decls args ∧ SExpr.listUnsafeBounds σ am decls args) := by
-  induction args with
-  | nil => simp [SExpr.listUnsafeDiv, SExpr.listUnsafeBounds]
-  | cons e rest ih =>
-    simp only [SExpr.listUnsafeDiv, SExpr.listUnsafeBounds,
-               SExpr.safe_iff_not_unsafe e σ am decls,
-               not_and, not_or, Decidable.not_not]
-    have he := SExpr.unsafeDiv_unsafeBounds_disjoint e σ am decls
-    tauto
-
 theorem Stmt.safe_iff_not_unsafe (s : Stmt) (fuel : Nat) (σ : Store) (am : ArrayMem)
     (decls : List (ArrayName × Nat × VarTy)) :
     s.safe fuel σ am decls ↔
@@ -1180,9 +1113,6 @@ theorem Stmt.safe_iff_not_unsafe (s : Stmt) (fuel : Nat) (σ : Store) (am : Arra
   | ifgoto b _ =>
     simp only [Stmt.safe, Stmt.unsafeDiv, Stmt.unsafeBounds]
     exact SBool.safe_iff_not_unsafe b σ am decls
-  | print _ args =>
-    simp only [Stmt.safe, Stmt.unsafeDiv, Stmt.unsafeBounds]
-    exact SExpr.listSafe_iff_not_unsafe args σ am decls
   | printInt e =>
     simp only [Stmt.safe, Stmt.unsafeDiv, Stmt.unsafeBounds]
     exact SExpr.safe_iff_not_unsafe e σ am decls
@@ -1291,9 +1221,6 @@ theorem Stmt.unsafeDiv_unsafeBounds_disjoint (s : Stmt) (fuel : Nat) (σ : Store
   | ifgoto b _ =>
     simp only [Stmt.unsafeDiv, Stmt.unsafeBounds]
     exact SBool.unsafeDiv_unsafeBounds_disjoint b σ am decls
-  | print _ args =>
-    simp only [Stmt.unsafeDiv, Stmt.unsafeBounds]
-    exact SExpr.listUnsafeDiv_listUnsafeBounds_disjoint args σ am decls
   | printInt e =>
     simp only [Stmt.unsafeDiv, Stmt.unsafeBounds]
     exact SExpr.unsafeDiv_unsafeBounds_disjoint e σ am decls
@@ -1488,7 +1415,6 @@ def Stmt.typedVars (fuel : Nat) (σ : Store) (am : ArrayMem)
   | .label _ => True
   | .goto _ => True
   | .ifgoto b _ => b.typedVars σ am
-  | .print _ args => ∀ e ∈ args, e.typedVars σ am
   | .printInt e => e.typedVars σ am
   | .printBool b => b.typedVars σ am
   | .printFloat e => e.typedVars σ am
@@ -1836,13 +1762,6 @@ private theorem checkStmt_declared {lookup : Var → Option VarTy}
     simp [Program.checkStmt] at h
     intro v hv; simp [Stmt.allVars] at hv
     exact checkSBool_declared h v hv
-  | print fmt args =>
-    simp [Program.checkStmt, List.all_eq_true, Bool.or_eq_true] at h
-    intro v hv; simp [Stmt.allVars] at hv
-    obtain ⟨e, he, hv⟩ := hv
-    rcases h e he with hc | hc
-    · exact checkSExpr_declared hc v hv
-    · exact checkExpr_declared hc v hv
   | printInt e =>
     simp [Program.checkStmt] at h
     intro v hv; simp [Stmt.allVars] at hv
@@ -1907,7 +1826,7 @@ private theorem checkNoGoto_sound {s : Stmt}
 theorem Program.typeCheck_noGoto (prog : Program) (h : prog.wellFormed = true) :
     prog.body.noGoto := by
   unfold Program.wellFormed at h; simp only [Bool.and_eq_true] at h
-  exact checkNoGoto_sound h.1.1.2
+  exact checkNoGoto_sound h.1.1.1.2
 
 -- ============================================================
 -- § 4d. Source-level type preservation
@@ -2007,11 +1926,6 @@ theorem Stmt.interp_preserves_typedStore
     simp only [Stmt.interp] at hinterp
     obtain ⟨rfl, _⟩ := Option.some.inj hinterp; exact hts
   | ifgoto _ _ =>
-    simp only [Stmt.interp] at hinterp
-    split at hinterp
-    · obtain ⟨rfl, _⟩ := Option.some.inj hinterp; exact hts
-    · simp at hinterp
-  | print fmt args =>
     simp only [Stmt.interp] at hinterp
     split at hinterp
     · obtain ⟨rfl, _⟩ := Option.some.inj hinterp; exact hts
@@ -2161,13 +2075,6 @@ theorem checkStmt_typedVars
     simp [Program.checkStmt] at hchk
     simp only [Stmt.typedVars]
     exact checkSBool_typedVars hcompat hchk hts
-  | print fmt args =>
-    simp [Program.checkStmt, List.all_eq_true, Bool.or_eq_true] at hchk
-    simp only [Stmt.typedVars]
-    intro e he
-    rcases hchk e he with hc | hc
-    · exact (checkExpr_typedVars (am := am) hcompat hc hts).1
-    · exact (checkExpr_typedVars (am := am) hcompat hc hts).1
   | printInt e =>
     simp [Program.checkStmt] at hchk
     simp only [Stmt.typedVars]

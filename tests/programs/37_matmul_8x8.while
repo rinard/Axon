@@ -32,4 +32,10 @@ while (i < n) {
   trace := trace + C[i * n + i];
   i := i + 1
 };
-skip
+skip;
+printString("n = "); printInt(n); printString("\n");
+printString("i = "); printInt(i); printString("\n");
+printString("j = "); printInt(j); printString("\n");
+printString("k = "); printInt(k); printString("\n");
+printString("s = "); printInt(s); printString("\n");
+printString("trace = "); printInt(trace); printString("\n")

@@ -12,4 +12,7 @@ i := 1;
 while (i < n) {
   if (A[i] > m) { m := A[i] } else { skip };
   i := i + 1
-}
+};
+printString("n = "); printInt(n); printString("\n");
+printString("i = "); printInt(i); printString("\n");
+printString("m = "); printInt(m); printString("\n")

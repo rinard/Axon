@@ -1,4 +1,7 @@
 var n : int, x : float, m : int;
 n := 42;
 x := intToFloat(n);
-m := floatToInt(x)
+m := floatToInt(x);
+printString("n = "); printInt(n); printString("\n");
+printString("x = "); printFloat(x); printString("\n");
+printString("m = "); printInt(m); printString("\n")

@@ -178,7 +178,7 @@ theorem no_halt_of_unbounded_am {p : Prog} {pc : Nat} {σ : Store} {am : ArrayMe
 theorem Stmt.interp_fuel_succ (s : Stmt) :
     ∀ fuel σ am decls r, s.interp fuel σ am decls = some r → s.interp (fuel + 1) σ am decls = some r := by
   induction s with
-  | skip | assign _ _ | bassign _ _ | arrWrite _ _ _ | barrWrite _ _ _ | fassign _ _ | farrWrite _ _ _ | label _ | goto _ | ifgoto _ _ | print _ _ | printInt _ | printBool _ | printFloat _ | printString _ =>
+  | skip | assign _ _ | bassign _ _ | arrWrite _ _ _ | barrWrite _ _ _ | fassign _ _ | farrWrite _ _ _ | label _ | goto _ | ifgoto _ _ | printInt _ | printBool _ | printFloat _ | printString _ =>
     intro fuel σ am decls r h; simp only [Stmt.interp] at h ⊢; exact h
   | seq s1 s2 ih1 ih2 =>
     intro fuel σ am decls r h
@@ -240,7 +240,7 @@ theorem Stmt.interp_none_of_le (s : Stmt) (fuel fuel' : Nat) (σ : Store) (am : 
 theorem Stmt.safe_fuel_succ (s : Stmt) :
     ∀ fuel σ am decls, s.safe (fuel + 1) σ am decls → s.safe fuel σ am decls := by
   induction s with
-  | skip | assign _ _ | bassign _ _ | arrWrite _ _ _ | barrWrite _ _ _ | fassign _ _ | farrWrite _ _ _ | label _ | goto _ | ifgoto _ _ | print _ _ | printInt _ | printBool _ | printFloat _ | printString _ =>
+  | skip | assign _ _ | bassign _ _ | arrWrite _ _ _ | barrWrite _ _ _ | fassign _ _ | farrWrite _ _ _ | label _ | goto _ | ifgoto _ _ | printInt _ | printBool _ | printFloat _ | printString _ =>
     intro fuel σ am decls h; simp only [Stmt.safe] at h ⊢; try exact h
   | seq s1 s2 ih1 ih2 =>
     intro fuel σ am decls h
@@ -302,7 +302,7 @@ theorem Stmt.safe_of_le (s : Stmt) (fuel fuel' : Nat) (σ : Store) (am : ArrayMe
 theorem Stmt.typedVars_fuel_succ (s : Stmt) :
     ∀ fuel σ am decls, s.typedVars (fuel + 1) σ am decls → s.typedVars fuel σ am decls := by
   induction s with
-  | skip | assign _ _ | bassign _ _ | arrWrite _ _ _ | barrWrite _ _ _ | fassign _ _ | farrWrite _ _ _ | label _ | goto _ | ifgoto _ _ | print _ _ | printInt _ | printBool _ | printFloat _ | printString _ =>
+  | skip | assign _ _ | bassign _ _ | arrWrite _ _ _ | barrWrite _ _ _ | fassign _ _ | farrWrite _ _ _ | label _ | goto _ | ifgoto _ _ | printInt _ | printBool _ | printFloat _ | printString _ =>
     intro fuel σ am decls h; simp only [Stmt.typedVars] at h ⊢; try exact h
   | seq s1 s2 ih1 ih2 =>
     intro fuel σ am decls h
@@ -428,7 +428,7 @@ private theorem loop_one_iter
     simp only [List.length_append, List.length_cons, List.length_nil] at this
     rwa [show offset + (codeBool.length + 1) = offset + codeBool.length + 1 from by omega] at this
   obtain ⟨σ_body, hexec_body, hagree_body⟩ :=
-    compileStmt_correct body fuel₀ σ σ₁ am am₁ (offset + codeBool.length + 1) tmpB p
+    compileStmt_correct_of_safe body fuel₀ σ σ₁ am am₁ (offset + codeBool.length + 1) tmpB p
       σ_bool hbody_res htf_body hftf_body hbtf_body hNoGoto hds_body htypedv_body hagree_bool (labels := labels) hcbody
   rw [hrcbody] at hexec_body; simp at hexec_body
   -- Step 4: goto back to condLabel
@@ -491,12 +491,6 @@ theorem compileStmt_diverges (s : Stmt) (σ : Store) (am : ArrayMem)
     have h2 := SExpr.isSafe_of_safe val σ am _ hv
     exact absurd (hdiv 0) (by simp [Stmt.interp, h1, h2, decide_eq_true_eq.mpr hb])
   | goto _ => exact absurd (hdiv 0) (by simp [Stmt.interp])
-  | print _ args =>
-    simp only [Stmt.safe] at hsafe
-    have hall : (args.all fun e => e.isSafe σ am p.arrayDecls) = true := by
-      rw [List.all_eq_true]; intro e he
-      exact SExpr.isSafe_of_safe e σ am _ (hsafe 0 e he)
-    exact absurd (hdiv 0) (by simp [Stmt.interp, hall])
   | printInt e =>
     have := SExpr.isSafe_of_safe e σ am p.arrayDecls (by simpa [Stmt.safe] using hsafe 0)
     exact absurd (hdiv 0) (by simp [Stmt.interp, this])
@@ -546,7 +540,7 @@ theorem compileStmt_diverges (s : Stmt) (σ : Store) (am : ArrayMem)
         have h := htypedv f₀; simp only [Stmt.typedVars] at h; exact h.1
       -- Execute s1
       obtain ⟨σ_1, hexec_1, hagree_1⟩ :=
-        compileStmt_correct s1 f₀ σ σ₁ am am₁ offset nextTmp p σ_tac hf₀ htf1 hftf1 hbtf1 hng1
+        compileStmt_correct_of_safe s1 f₀ σ σ₁ am am₁ offset nextTmp p σ_tac hf₀ htf1 hftf1 hbtf1 hng1
           hs1_safe hs1_tv hagree (labels := labels) (by rw [hrc1]; exact hcode.left)
       rw [hrc1] at hexec_1; simp at hexec_1
       obtain ⟨k₁, hk₁⟩ := hexec_1.to_RefStepsN

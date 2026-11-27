@@ -100,7 +100,7 @@ def compileFileToFile (inputFile outputFile : String) (noOpt : Bool) : IO UInt32
   IO.eprintln s!"[3/6] Well-formedness check..."
   let tWfStart ← IO.monoNanosNow
   if !prog.wellFormed then
-    IO.eprintln s!"  program is not well-formed (typecheck/noGoto/noReservedNames failed)"
+    IO.eprintln s!"  program is not well-formed (typecheck/noGoto/noReservedNames/array declarations failed)"
     return 1
   let tWfEnd ← IO.monoNanosNow
   IO.eprintln s!"[STAGE] name=wellformed us={(tWfEnd - tWfStart) / 1000}"

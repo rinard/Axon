@@ -6,7 +6,7 @@
 #include "signel.h"
 
 #define NW    64
-#define NREPS 10000000
+#define NREPS 5660000
 
 int main(void) {
     double w[65];

@@ -184,7 +184,6 @@ theorem inv_preserved_steps {inv : PInvariantMap} {p : Prog}
     | intToFloat h hy => exact ih _ _ _ rfl (hpres _ _ am hinv _ _ am (Step.intToFloat h hy)) _ _ _ hc'
     | floatToInt h hy => exact ih _ _ _ rfl (hpres _ _ am hinv _ _ am (Step.floatToInt h hy)) _ _ _ hc'
     | floatUnary h hy => exact ih _ _ _ rfl (hpres _ _ am hinv _ _ am (Step.floatUnary h hy)) _ _ _ hc'
-    | print h => exact ih _ _ _ rfl (hpres _ _ am hinv _ _ am (Step.print h)) _ _ _ hc'
     | printInt h => exact ih _ _ _ rfl (hpres _ _ am hinv _ _ am (Step.printInt h)) _ _ _ hc'
     | printBool h => exact ih _ _ _ rfl (hpres _ _ am hinv _ _ am (Step.printBool h)) _ _ _ hc'
     | printFloat h => exact ih _ _ _ rfl (hpres _ _ am hinv _ _ am (Step.printFloat h)) _ _ _ hc'
@@ -239,7 +238,6 @@ theorem type_preservation_steps {Γ : TyCtx} {p : Prog} (hwtp : WellTypedProg Γ
     | intToFloat h hy => exact ih _ _ _ rfl (type_preservation hwtp hts (bound_of_getElem? h) (Step.intToFloat (am := am) h hy)) _ _ _ hc'
     | floatToInt h hy => exact ih _ _ _ rfl (type_preservation hwtp hts (bound_of_getElem? h) (Step.floatToInt (am := am) h hy)) _ _ _ hc'
     | floatUnary h hy => exact ih _ _ _ rfl (type_preservation hwtp hts (bound_of_getElem? h) (Step.floatUnary (am := am) h hy)) _ _ _ hc'
-    | print h => exact ih _ _ _ rfl (type_preservation hwtp hts (bound_of_getElem? h) (Step.print (am := am) h)) _ _ _ hc'
     | printInt h => exact ih _ _ _ rfl (type_preservation hwtp hts (bound_of_getElem? h) (Step.printInt (am := am) h)) _ _ _ hc'
     | printBool h => exact ih _ _ _ rfl (type_preservation hwtp hts (bound_of_getElem? h) (Step.printBool (am := am) h)) _ _ _ hc'
     | printFloat h => exact ih _ _ _ rfl (type_preservation hwtp hts (bound_of_getElem? h) (Step.printFloat (am := am) h)) _ _ _ hc'
@@ -344,9 +342,6 @@ private theorem steps_to_halt_decompose {p : Prog} {pc₀ : Nat} {σ₀ : Store}
     | fternop h ha hb hc =>
       obtain ⟨pc, σ, am, hpre, hhalt, heq_σ, heq_am⟩ := ih _ _ _ rfl _ _ hc'
       exact ⟨pc, σ, am, Steps.step (Step.fternop (am := am₀) h ha hb hc) hpre, hhalt, heq_σ, heq_am⟩
-    | print h =>
-      obtain ⟨pc, σ, am, hpre, hhalt, heq_σ, heq_am⟩ := ih _ _ _ rfl _ _ hc'
-      exact ⟨pc, σ, am, Steps.step (Step.print (am := am₀) h) hpre, hhalt, heq_σ, heq_am⟩
     | printInt h =>
       obtain ⟨pc, σ, am, hpre, hhalt, heq_σ, heq_am⟩ := ih _ _ _ rfl _ _ hc'
       exact ⟨pc, σ, am, Steps.step (Step.printInt (am := am₀) h) hpre, hhalt, heq_σ, heq_am⟩
@@ -568,10 +563,10 @@ inductive Behavior where
 
 def program_behavior (p : Prog) (σ₀ : Store) (b : Behavior) : Prop :=
   match b with
-  | .halts σ'       => ∃ am am', haltsWithResult p 0 σ₀ σ' am am'
-  | .errorDiv σ'    => ∃ am am', p ⊩ Cfg.run 0 σ₀ am ⟶* Cfg.errorDiv σ' am'
-  | .errorBounds σ' => ∃ am am', p ⊩ Cfg.run 0 σ₀ am ⟶* Cfg.errorBounds σ' am'
-  | .typeErrors σ'  => ∃ am am', p ⊩ Cfg.run 0 σ₀ am ⟶* Cfg.typeError σ' am'
+  | .halts σ'       => ∃ am', haltsWithResult p 0 σ₀ σ' ArrayMem.init am'
+  | .errorDiv σ'    => ∃ am', p ⊩ Cfg.run 0 σ₀ ArrayMem.init ⟶* Cfg.errorDiv σ' am'
+  | .errorBounds σ' => ∃ am', p ⊩ Cfg.run 0 σ₀ ArrayMem.init ⟶* Cfg.errorBounds σ' am'
+  | .typeErrors σ'  => ∃ am', p ⊩ Cfg.run 0 σ₀ ArrayMem.init ⟶* Cfg.typeError σ' am'
   | .diverges       => ∃ f : Nat → Cfg, IsInfiniteExec p f ∧ f 0 = Cfg.run 0 σ₀ ArrayMem.init
 
 private theorem StepsN_to_Steps' {p : Prog} {c c' : Cfg} {n : Nat}
@@ -584,16 +579,16 @@ theorem has_behavior (p : Prog) (σ₀ : Store) (hclosed : StepClosedInBounds p)
     ∃ b, program_behavior p σ₀ b := by
   by_cases h : ∃ n σ' am', StepsN p (Cfg.run 0 σ₀ ArrayMem.init) (Cfg.halt σ' am') n
   · obtain ⟨n, σ', am', hn⟩ := h
-    exact ⟨.halts σ', ArrayMem.init, am', StepsN_to_Steps' hn⟩
+    exact ⟨.halts σ', am', StepsN_to_Steps' hn⟩
   · by_cases hed : ∃ n σ' am', StepsN p (Cfg.run 0 σ₀ ArrayMem.init) (Cfg.errorDiv σ' am') n
     · obtain ⟨_, σ', am', hn⟩ := hed
-      exact ⟨.errorDiv σ', ArrayMem.init, am', StepsN_to_Steps' hn⟩
+      exact ⟨.errorDiv σ', am', StepsN_to_Steps' hn⟩
     · by_cases heb : ∃ n σ' am', StepsN p (Cfg.run 0 σ₀ ArrayMem.init) (Cfg.errorBounds σ' am') n
       · obtain ⟨_, σ', am', hn⟩ := heb
-        exact ⟨.errorBounds σ', ArrayMem.init, am', StepsN_to_Steps' hn⟩
+        exact ⟨.errorBounds σ', am', StepsN_to_Steps' hn⟩
       · by_cases hte : ∃ n σ' am', StepsN p (Cfg.run 0 σ₀ ArrayMem.init) (Cfg.typeError σ' am') n
         · obtain ⟨_, σ', am', hn⟩ := hte
-          exact ⟨.typeErrors σ', ArrayMem.init, am', StepsN_to_Steps' hn⟩
+          exact ⟨.typeErrors σ', am', StepsN_to_Steps' hn⟩
         · have h_run : ∀ n, ∃ pc σ am, StepsN p (Cfg.run 0 σ₀ ArrayMem.init) (Cfg.run pc σ am) n ∧ pc < p.size := by
             intro n; induction n with
             | zero => exact ⟨0, σ₀, ArrayMem.init, rfl, hclosed.1⟩
@@ -760,8 +755,6 @@ private theorem steps_run_in_bounds {p : Prog} (hclosed : StepClosedInBounds p)
       exact ih _ _ _ rfl (hclosed.2 _ _ _ _ _ _ hpc (Step.floatUnary (am := am) h hy)) _ _ _ hc'
     | fternop h ha hb hc =>
       exact ih _ _ _ rfl (hclosed.2 _ _ _ _ _ _ hpc (Step.fternop (am := am) h ha hb hc)) _ _ _ hc'
-    | print h =>
-      exact ih _ _ _ rfl (hclosed.2 _ _ _ _ _ _ hpc (Step.print (σ := σ) (am := am) h)) _ _ _ hc'
     | printInt h =>
       exact ih _ _ _ rfl (hclosed.2 _ _ _ _ _ _ hpc (Step.printInt (σ := σ) (am := am) h)) _ _ _ hc'
     | printBool h =>
@@ -889,9 +882,6 @@ private theorem steps_to_errorDiv_decompose {p : Prog} {pc₀ : Nat} {σ₀ σ_e
     | fternop h ha hb hc =>
       obtain ⟨pc, σ, am, hpre, herr, heq⟩ := ih _ _ _ rfl _ _ hc'
       exact ⟨pc, σ, am, Steps.step (Step.fternop (am := am₀) h ha hb hc) hpre, herr, heq⟩
-    | print h =>
-      obtain ⟨pc, σ, am, hpre, herr, heq⟩ := ih _ _ _ rfl _ _ hc'
-      exact ⟨pc, σ, am, Steps.step (Step.print (am := am₀) h) hpre, herr, heq⟩
     | printInt h =>
       obtain ⟨pc, σ, am, hpre, herr, heq⟩ := ih _ _ _ rfl _ _ hc'
       exact ⟨pc, σ, am, Steps.step (Step.printInt (am := am₀) h) hpre, herr, heq⟩
@@ -983,9 +973,6 @@ private theorem steps_to_errorBounds_decompose {p : Prog} {pc₀ : Nat} {σ₀ �
     | fternop h ha hb hc =>
       obtain ⟨pc, σ, am, hpre, herr, heq⟩ := ih _ _ _ rfl _ _ hc'
       exact ⟨pc, σ, am, Steps.step (Step.fternop (am := am₀) h ha hb hc) hpre, herr, heq⟩
-    | print h =>
-      obtain ⟨pc, σ, am, hpre, herr, heq⟩ := ih _ _ _ rfl _ _ hc'
-      exact ⟨pc, σ, am, Steps.step (Step.print (am := am₀) h) hpre, herr, heq⟩
     | printInt h =>
       obtain ⟨pc, σ, am, hpre, herr, heq⟩ := ih _ _ _ rfl _ _ hc'
       exact ⟨pc, σ, am, Steps.step (Step.printInt (am := am₀) h) hpre, herr, heq⟩
@@ -1063,29 +1050,27 @@ theorem credible_compilation_soundness (cert : PCertificate) (hvalid : PCertific
     (σ₀ : Store) (hts₀ : TypedStore cert.tyCtx σ₀) (b : Behavior)
     (htrans : program_behavior cert.trans σ₀ b) :
     match b with
-    | .halts σ_t => ∃ σ_o am_o am_f, haltsWithResult cert.orig 0 σ₀ σ_o am_o am_f ∧
+    | .halts σ_t => ∃ σ_o am_f, haltsWithResult cert.orig 0 σ₀ σ_o ArrayMem.init am_f ∧
+        haltsWithResult cert.trans 0 σ₀ σ_t ArrayMem.init am_f ∧
         ∀ v ∈ cert.observable, σ_t v = σ_o v
-    | .errorDiv _ => ∃ σ_o am_o am_o',
-        cert.orig ⊩ Cfg.run 0 σ₀ am_o ⟶* Cfg.errorDiv σ_o am_o'
-    | .errorBounds _ => ∃ σ_o am_o am_o',
-        cert.orig ⊩ Cfg.run 0 σ₀ am_o ⟶* Cfg.errorBounds σ_o am_o'
+    | .errorDiv _ => ∃ σ_o am_o',
+        cert.orig ⊩ Cfg.run 0 σ₀ ArrayMem.init ⟶* Cfg.errorDiv σ_o am_o'
+    | .errorBounds _ => ∃ σ_o am_o',
+        cert.orig ⊩ Cfg.run 0 σ₀ ArrayMem.init ⟶* Cfg.errorBounds σ_o am_o'
     | .typeErrors _ => False
     | .diverges => ∃ f, IsInfiniteExec cert.orig f ∧ f 0 = Cfg.run 0 σ₀ ArrayMem.init := by
   cases b with
   | halts σ_t' =>
-    obtain ⟨am, am', h⟩ := htrans
-    obtain ⟨σ_o, am_f, hhalt, _, hobs⟩ := soundness_halt cert hvalid σ₀ σ_t' hts₀ (am₀ := am) ⟨am', h⟩
-    exact ⟨σ_o, am, am_f, hhalt, hobs⟩
+    obtain ⟨am', h⟩ := htrans
+    exact soundness_halt cert hvalid σ₀ σ_t' hts₀ ⟨am', h⟩
   | errorDiv σ_e =>
-    obtain ⟨am, am', h⟩ := htrans
-    obtain ⟨σ_o, am_o', ho⟩ := errorDiv_preservation cert hvalid σ₀ hts₀ h
-    exact ⟨σ_o, am, am_o', ho⟩
+    obtain ⟨am', h⟩ := htrans
+    exact errorDiv_preservation cert hvalid σ₀ hts₀ h
   | errorBounds σ_e =>
-    obtain ⟨am, am', h⟩ := htrans
-    obtain ⟨σ_o, am_o', ho⟩ := errorBounds_preservation cert hvalid σ₀ hts₀ h
-    exact ⟨σ_o, am, am_o', ho⟩
+    obtain ⟨am', h⟩ := htrans
+    exact errorBounds_preservation cert hvalid σ₀ hts₀ h
   | typeErrors σ_e =>
-    obtain ⟨am, am', h⟩ := htrans
+    obtain ⟨am', h⟩ := htrans
     have hwt : WellTypedProg cert.tyCtx cert.trans := by
       exact hvalid.well_typed_trans
     exact absurd h (type_safety hwt hts₀ hvalid.step_closed)
@@ -1095,31 +1080,29 @@ theorem credible_compilation_total (cert : PCertificate) (hvalid : PCertificateV
     (σ₀ : Store) (hts₀ : TypedStore cert.tyCtx σ₀) :
     ∃ b, program_behavior cert.trans σ₀ b ∧
       match b with
-      | .halts σ_t => ∃ σ_o am_o am_f, haltsWithResult cert.orig 0 σ₀ σ_o am_o am_f ∧
+      | .halts σ_t => ∃ σ_o am_f, haltsWithResult cert.orig 0 σ₀ σ_o ArrayMem.init am_f ∧
+          haltsWithResult cert.trans 0 σ₀ σ_t ArrayMem.init am_f ∧
           ∀ v ∈ cert.observable, σ_t v = σ_o v
-      | .errorDiv _ => ∃ σ_o am_o am_o',
-          cert.orig ⊩ Cfg.run 0 σ₀ am_o ⟶* Cfg.errorDiv σ_o am_o'
-      | .errorBounds _ => ∃ σ_o am_o am_o',
-          cert.orig ⊩ Cfg.run 0 σ₀ am_o ⟶* Cfg.errorBounds σ_o am_o'
+      | .errorDiv _ => ∃ σ_o am_o',
+          cert.orig ⊩ Cfg.run 0 σ₀ ArrayMem.init ⟶* Cfg.errorDiv σ_o am_o'
+      | .errorBounds _ => ∃ σ_o am_o',
+          cert.orig ⊩ Cfg.run 0 σ₀ ArrayMem.init ⟶* Cfg.errorBounds σ_o am_o'
       | .typeErrors _ => False
       | .diverges => ∃ f, IsInfiniteExec cert.orig f ∧ f 0 = Cfg.run 0 σ₀ ArrayMem.init := by
   obtain ⟨b, hb⟩ := has_behavior cert.trans σ₀ hvalid.step_closed
   refine ⟨b, hb, ?_⟩
   cases b with
   | halts σ_t =>
-    obtain ⟨am, am', h⟩ := hb
-    obtain ⟨σ_o, am_f, hhalt, _, hobs⟩ := soundness_halt cert hvalid σ₀ σ_t hts₀ (am₀ := am) ⟨am', h⟩
-    exact ⟨σ_o, am, am_f, hhalt, hobs⟩
+    obtain ⟨am', h⟩ := hb
+    exact soundness_halt cert hvalid σ₀ σ_t hts₀ ⟨am', h⟩
   | errorDiv σ_e =>
-    obtain ⟨am, am', h⟩ := hb
-    obtain ⟨σ_o, am_o', ho⟩ := errorDiv_preservation cert hvalid σ₀ hts₀ h
-    exact ⟨σ_o, am, am_o', ho⟩
+    obtain ⟨am', h⟩ := hb
+    exact errorDiv_preservation cert hvalid σ₀ hts₀ h
   | errorBounds σ_e =>
-    obtain ⟨am, am', h⟩ := hb
-    obtain ⟨σ_o, am_o', ho⟩ := errorBounds_preservation cert hvalid σ₀ hts₀ h
-    exact ⟨σ_o, am, am_o', ho⟩
+    obtain ⟨am', h⟩ := hb
+    exact errorBounds_preservation cert hvalid σ₀ hts₀ h
   | typeErrors σ_e =>
-    obtain ⟨am, am', h⟩ := hb
+    obtain ⟨am', h⟩ := hb
     have hwt : WellTypedProg cert.tyCtx cert.trans := by
       exact hvalid.well_typed_trans
     exact absurd h (type_safety hwt hts₀ hvalid.step_closed)

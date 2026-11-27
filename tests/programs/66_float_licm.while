@@ -7,4 +7,9 @@ s := 0.0;
 while (i < 4) {
   s := s + (a * b);
   i := i + 1
-}
+};
+printString("a = "); printFloat(a); printString("\n");
+printString("b = "); printFloat(b); printString("\n");
+printString("c = "); printFloat(c); printString("\n");
+printString("i = "); printInt(i); printString("\n");
+printString("s = "); printFloat(s); printString("\n")

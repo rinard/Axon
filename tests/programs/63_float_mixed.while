@@ -6,4 +6,8 @@ while (i <= n) {
   x := intToFloat(i);
   total := total + x * x;
   i := i + 1
-}
+};
+printString("n = "); printInt(n); printString("\n");
+printString("x = "); printFloat(x); printString("\n");
+printString("total = "); printFloat(total); printString("\n");
+printString("i = "); printInt(i); printString("\n")

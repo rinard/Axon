@@ -11,4 +11,12 @@ B[1] := 2;
 B[2] := 42;
 A[(((v0 % 32) + 32) % 32)] := v1;
 B[18] := v0;
-v3 := (A[(((v3 % 32) + 32) % 32)] * ((0 - 5) / 10))
+v3 := (A[(((v3 % 32) + 32) % 32)] * ((0 - 5) / 10));
+printString("v0 = "); printInt(v0); printString("\n");
+printString("v1 = "); printInt(v1); printString("\n");
+printString("v2 = "); printInt(v2); printString("\n");
+printString("v3 = "); printInt(v3); printString("\n");
+printString("v4 = "); printInt(v4); printString("\n");
+printString("v5 = "); printInt(v5); printString("\n");
+if (b0) { printString("b0 = 1\n") } else { printString("b0 = 0\n") };
+if (b1) { printString("b1 = 1\n") } else { printString("b1 = 0\n") }

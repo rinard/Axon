@@ -253,13 +253,12 @@ theorem Flags.condHolds_correct (op : CmpOp) (a b : BitVec 64) :
     = op.eval a b := by
   cases op <;> simp [Flags.condHolds, CmpOp.eval, BEq.beq, bne]
 
-/-- Floating-point flags from `fcmp` correctly implement `FloatCmpOp.eval`.
-    Since FP semantics are opaque (uninterpreted bitvectors), this is an axiom
-    asserting our flag model faithfully represents IEEE 754 comparison. -/
-axiom Flags.condHolds_float_correct (op : FloatCmpOp) (a b : BitVec 64) :
+/-- Floating-point flags from `fcmp` implement `FloatCmpOp.eval`. Holds by
+    definition: `FloatCmpOp.eval` is the `fcmp` condition outcome. -/
+theorem Flags.condHolds_float_correct (op : FloatCmpOp) (a b : BitVec 64) :
     (fcmpFlags a b).condHolds
       (match op with | .feq => .eq | .fne => .ne | .flt => .lt | .fle => .le)
-    = FloatCmpOp.eval op a b
+    = FloatCmpOp.eval op a b := rfl
 
 
 -- ============================================================
@@ -1890,12 +1889,8 @@ theorem verifiedGenInstr_correct (prog : ArmProg) (layout : VarLayout) (pcMap : 
     (hPcNext : ∀ σ' am', cfg' = .run (pc + 1) σ' am' →
       pcMap (pc + 1) = pcMap pc + instrs.length)
     (hAD : arrayDecls = p.arrayDecls)
-    (hNCSL : ∀ x op y, instr = .floatUnary x op y → op.isNative = false → NoCallerSavedLayout layout)
-    (hNCSLBin : ∀ x y z, instr = .fbinop x .fpow y z → NoCallerSavedLayout layout)
-    (hNCSLPrintInt : ∀ v, instr = .printInt v → NoCallerSavedLayout layout)
-    (hNCSLPrintBool : ∀ v, instr = .printBool v → NoCallerSavedLayout layout)
-    (hNCSLPrintFloat : ∀ v, instr = .printFloat v → NoCallerSavedLayout layout)
-    (hNCSLPrintStr : ∀ lit, instr = .printString lit → NoCallerSavedLayout layout) :
+    -- Library calls are simulated separately (`step_simulation`).
+    (hNotLib : isLibCallTAC instr = false) :
     ∃ s' k, ArmStepsN prog s s' k ∧
         (∀ pc' σ' am', cfg' = .run pc' σ' am' → k = instrs.length) ∧
         ExtSimRel layout pcMap divLabel boundsLabel cfg' s' := by
@@ -2119,130 +2114,18 @@ theorem verifiedGenInstr_correct (prog : ArmProg) (layout : VarLayout) (pcMap : 
       refine ⟨s3, k1 + 1 + 1, hChain, ?_, ?_⟩
       · intro pc' σ' am' h; cases h
       · show s3.pc = boundsLabel; rfl
-  | print hinstr =>
-    -- verifiedGenInstr returns `none` for plain `.print`; hSome contradicts.
-    have heq : instr = .print _ _ := Option.some.inj (hInstr.symm.trans hinstr)
-    rw [heq] at hSome; simp [verifiedGenInstr] at hSome
   | printInt hinstr =>
-    rename_i v
-    have heq : instr = .printInt v := Option.some.inj (hInstr.symm.trans hinstr)
-    rw [heq] at hSome hMapped
-    have hNotFreg : ∀ r, layout v ≠ some (.freg r) := by
-      intro r h; simp [verifiedGenInstr, hRC, hII, h] at hSome
-    have hVMapped : layout v ≠ none := hMapped v (by simp [TAC.vars])
-    have hInstrs : instrs = vLoadVar layout v .x0 ++ [.callPrintI] := by
-      simp only [verifiedGenInstr] at hSome
-      exact (Option.some.inj hSome).symm
-    rw [hInstrs] at hCodeInstr hPcNext
-    have hCodeLoad := hCodeInstr.append_left (l2 := [ArmInstr.callPrintI])
-    obtain ⟨s1, k1, hSteps1N, hk1, _, hRel1, _, hPC1, hAM1, _⟩ :=
-      vLoadVar_exec prog layout v .x0 σ s (pcMap pc)
-        hStateRel hRegConv hPcRel hCodeLoad (.inl rfl) hNotFreg hVMapped
-    have hCodeCall : prog[s1.pc]? = some .callPrintI := by
-      have h := hCodeInstr.append_right (l1 := vLoadVar layout v .x0) 0 (by simp)
-      simp at h; rw [hPC1]; exact h
-    let s2 := (s1.havocCallerSaved (havocRegsFn s1) (havocFRegsFn s1)).nextPC
-    have hStepCallN : ArmStepsN prog s1 s2 1 := ArmStepsN.single (.callPrintI hCodeCall)
-    have hChain : ArmStepsN prog s s2 (k1 + 1) := ArmStepsN_trans hSteps1N hStepCallN
-    have hNCS : NoCallerSavedLayout layout := hNCSLPrintInt v heq
-    have hRel2 : ExtStateRel layout σ s2 :=
-      (ExtStateRel.havocCallerSaved_preserved hRel1 hNCS).nextPC
-    refine ⟨s2, k1 + 1, hChain, ?_, hRel2, ?_, ?_⟩
-    · intro pc' σ' am' _hCfg
-      rw [hInstrs, hk1]; simp [List.length_append]
-    · show s2.pc = pcMap (pc + 1)
-      have hNext := hPcNext _ _ rfl
-      simp [s2, ArmState.nextPC, ArmState.havocCallerSaved] at *
-      rw [hPC1, hNext]; omega
-    · simp [s2, ArmState.nextPC, ArmState.havocCallerSaved, hAM1, hArrayMem]
+    have heq := Option.some.inj (hInstr.symm.trans hinstr)
+    subst heq; simp [isLibCallTAC] at hNotLib
   | printBool hinstr =>
-    rename_i v
-    have heq : instr = .printBool v := Option.some.inj (hInstr.symm.trans hinstr)
-    rw [heq] at hSome hMapped
-    have hNotFreg : ∀ r, layout v ≠ some (.freg r) := by
-      intro r h; simp [verifiedGenInstr, hRC, hII, h] at hSome
-    have hVMapped : layout v ≠ none := hMapped v (by simp [TAC.vars])
-    have hInstrs : instrs = vLoadVar layout v .x0 ++ [.callPrintB] := by
-      simp only [verifiedGenInstr] at hSome
-      exact (Option.some.inj hSome).symm
-    rw [hInstrs] at hCodeInstr hPcNext
-    have hCodeLoad := hCodeInstr.append_left (l2 := [ArmInstr.callPrintB])
-    obtain ⟨s1, k1, hSteps1N, hk1, _, hRel1, _, hPC1, hAM1, _⟩ :=
-      vLoadVar_exec prog layout v .x0 σ s (pcMap pc)
-        hStateRel hRegConv hPcRel hCodeLoad (.inl rfl) hNotFreg hVMapped
-    have hCodeCall : prog[s1.pc]? = some .callPrintB := by
-      have h := hCodeInstr.append_right (l1 := vLoadVar layout v .x0) 0 (by simp)
-      simp at h; rw [hPC1]; exact h
-    let s2 := (s1.havocCallerSaved (havocRegsFn s1) (havocFRegsFn s1)).nextPC
-    have hStepCallN : ArmStepsN prog s1 s2 1 := ArmStepsN.single (.callPrintB hCodeCall)
-    have hChain : ArmStepsN prog s s2 (k1 + 1) := ArmStepsN_trans hSteps1N hStepCallN
-    have hNCS : NoCallerSavedLayout layout := hNCSLPrintBool v heq
-    have hRel2 : ExtStateRel layout σ s2 :=
-      (ExtStateRel.havocCallerSaved_preserved hRel1 hNCS).nextPC
-    refine ⟨s2, k1 + 1, hChain, ?_, hRel2, ?_, ?_⟩
-    · intro pc' σ' am' _hCfg
-      rw [hInstrs, hk1]; simp [List.length_append]
-    · show s2.pc = pcMap (pc + 1)
-      have hNext := hPcNext _ _ rfl
-      simp [s2, ArmState.nextPC, ArmState.havocCallerSaved] at *
-      rw [hPC1, hNext]; omega
-    · simp [s2, ArmState.nextPC, ArmState.havocCallerSaved, hAM1, hArrayMem]
+    have heq := Option.some.inj (hInstr.symm.trans hinstr)
+    subst heq; simp [isLibCallTAC] at hNotLib
   | printFloat hinstr =>
-    rename_i v
-    have heq : instr = .printFloat v := Option.some.inj (hInstr.symm.trans hinstr)
-    rw [heq] at hSome hMapped
-    have hNotIreg : ∀ r, layout v ≠ some (.ireg r) := by
-      intro r h; simp [verifiedGenInstr, hRC, hII, h] at hSome
-    have hVMapped : layout v ≠ none := hMapped v (by simp [TAC.vars])
-    have hInstrs : instrs = vLoadVarFP layout v .d0 ++ [.callPrintF] := by
-      simp only [verifiedGenInstr] at hSome
-      exact (Option.some.inj hSome).symm
-    rw [hInstrs] at hCodeInstr hPcNext
-    have hCodeLoad := hCodeInstr.append_left (l2 := [ArmInstr.callPrintF])
-    obtain ⟨s1, k1, hSteps1N, hk1, _, hRel1, _, hPC1, hAM1, _, _⟩ :=
-      vLoadVarFP_exec prog layout v .d0 σ s (pcMap pc)
-        hStateRel hRegConv hPcRel hCodeLoad (.inl rfl) hNotIreg hVMapped
-    have hCodeCall : prog[s1.pc]? = some .callPrintF := by
-      have h := hCodeInstr.append_right (l1 := vLoadVarFP layout v .d0) 0 (by simp)
-      simp at h; rw [hPC1]; exact h
-    let s2 := (s1.havocCallerSaved (havocRegsFn s1) (havocFRegsFn s1)).nextPC
-    have hStepCallN : ArmStepsN prog s1 s2 1 := ArmStepsN.single (.callPrintF hCodeCall)
-    have hChain : ArmStepsN prog s s2 (k1 + 1) := ArmStepsN_trans hSteps1N hStepCallN
-    have hNCS : NoCallerSavedLayout layout := hNCSLPrintFloat v heq
-    have hRel2 : ExtStateRel layout σ s2 :=
-      (ExtStateRel.havocCallerSaved_preserved hRel1 hNCS).nextPC
-    refine ⟨s2, k1 + 1, hChain, ?_, hRel2, ?_, ?_⟩
-    · intro pc' σ' am' _hCfg
-      rw [hInstrs, hk1]; simp [List.length_append]
-    · show s2.pc = pcMap (pc + 1)
-      have hNext := hPcNext _ _ rfl
-      simp [s2, ArmState.nextPC, ArmState.havocCallerSaved] at *
-      rw [hPC1, hNext]; omega
-    · simp [s2, ArmState.nextPC, ArmState.havocCallerSaved, hAM1, hArrayMem]
+    have heq := Option.some.inj (hInstr.symm.trans hinstr)
+    subst heq; simp [isLibCallTAC] at hNotLib
   | printString hinstr =>
-    rename_i lit
-    have heq : instr = .printString lit := Option.some.inj (hInstr.symm.trans hinstr)
-    rw [heq] at hSome
-    have hInstrs : instrs = [.callPrintS lit] := by
-      simp only [verifiedGenInstr, hRC, hII, Bool.not_true, Bool.or_self,
-                 Bool.false_eq_true, ↓reduceIte] at hSome
-      exact (Option.some.inj hSome).symm
-    rw [hInstrs] at hCodeInstr hPcNext
-    have hCodeCall : prog[pcMap pc]? = some (.callPrintS lit) := by
-      have h := hCodeInstr 0 (by simp); simp at h; exact h
-    rw [← hPcRel] at hCodeCall
-    let s2 := (s.havocCallerSaved (havocRegsFn s) (havocFRegsFn s)).nextPC
-    have hStepN : ArmStepsN prog s s2 1 := ArmStepsN.single (.callPrintS lit hCodeCall)
-    have hNCS : NoCallerSavedLayout layout := hNCSLPrintStr lit heq
-    have hRel2 : ExtStateRel layout σ s2 :=
-      (ExtStateRel.havocCallerSaved_preserved hStateRel hNCS).nextPC
-    refine ⟨s2, 1, hStepN, ?_, hRel2, ?_, ?_⟩
-    · intro pc' σ' am' _hCfg; rw [hInstrs]; simp
-    · show s2.pc = pcMap (pc + 1)
-      have hNext := hPcNext _ _ rfl
-      simp [s2, ArmState.nextPC, ArmState.havocCallerSaved] at *
-      rw [hPcRel, hNext]
-    · simp [s2, ArmState.nextPC, ArmState.havocCallerSaved, hArrayMem]
+    have heq := Option.some.inj (hInstr.symm.trans hinstr)
+    subst heq; simp [isLibCallTAC] at hNotLib
   | const hinstr =>
     rename_i x v
     have heq : instr = .const x v := Option.some.inj (hInstr.symm.trans hinstr)
@@ -5304,125 +5187,7 @@ theorem verifiedGenInstr_correct (prog : ArmProg) (layout : VarLayout) (pcMap : 
         apply hSimple
         · have := hSome; simp [verifiedGenInstr, hRC, hII] at this; exact this.symm
         · exact fun _ h => .fdivR dst_reg lv_reg rv_reg h
-      | fpow =>
-        have hNCS : NoCallerSavedLayout layout := hNCSLBin x y z heq
-        have hInstrs : instrs = vLoadVarFP layout y lv_reg ++
-            (vLoadVarFP layout z rv_reg ++ (.callBinF .fpow dst_reg lv_reg rv_reg :: vStoreVarFP layout x dst_reg)) := by
-          have := hSome; simp [verifiedGenInstr, hRC, hII] at this; exact this.symm
-        rw [hInstrs] at hCodeInstr hPcNext
-        have hCodeA := hCodeInstr.append_left
-        have hCodeBCD := hCodeInstr.append_right
-        have hCodeB := hCodeBCD.append_left
-        have hCodeCD := hCodeBCD.append_right
-        obtain ⟨s1, k1, hSteps1N, hk1, hLV_1, hRel1, hRegs1, hPC1, hAM1, hFregs1, hStack1⟩ :=
-          vLoadVarFP_eff_exec prog layout y σ s (pcMap pc) .d1 hStateRel hRegConv hPcRel
-            hNotIregY (Or.inr (Or.inl rfl)) (hMapped y (by simp [TAC.vars])) hCodeA
-        have hk1' : k1 = (vLoadVarFP layout y lv_reg).length := hk1
-        obtain ⟨s2, k2, hSteps2N, hk2, hRV_2, hRel2, hRegs2, hPC2_, hAM2, hFregs2, hStack2⟩ :=
-          vLoadVarFP_eff_exec prog layout z σ s1 _ .d2 hRel1 hRegConv hPC1
-            hNotIregZ (Or.inr (Or.inr rfl)) (hMapped z (by simp [TAC.vars])) hCodeB
-        have hk2' : k2 = (vLoadVarFP layout z rv_reg).length := hk2
-        have hPC2 : s2.pc = pcMap pc + (vLoadVarFP layout y lv_reg).length +
-            (vLoadVarFP layout z rv_reg).length := hPC2_
-        have hLV_2 : s2.fregs lv_reg = a := by
-          match hLY : layout y with
-          | some (.freg ry) =>
-            have hlv : lv_reg = ry := by
-              show (match layout y with | some (.freg r) => r | _ => .d1) = ry; simp [hLY]
-            rw [hlv, hRel2.read_freg hLY, hy]; rfl
-          | some (.stack _) | none =>
-            have hlv : lv_reg = .d1 := by
-              show (match layout y with | some (.freg r) => r | _ => .d1) = .d1; simp [hLY]
-            rw [hlv]
-            have hne : ArmFReg.d1 ≠ rv_reg := by
-              intro h
-              match hLZ : layout z with
-              | some (.freg rz) =>
-                have hrv : rv_reg = rz := by
-                  show (match layout z with | some (.freg r) => r | _ => .d2) = rz; simp [hLZ]
-                rw [hrv] at h; exact hRegConv.not_d1 z (h ▸ hLZ)
-              | some (.stack _) | none =>
-                have hrv : rv_reg = .d2 := by
-                  show (match layout z with | some (.freg r) => r | _ => .d2) = .d2; simp [hLZ]
-                rw [hrv] at h; exact absurd h (by decide)
-              | some (.ireg r) => exact absurd hLZ (hNotIregZ r)
-            rw [hFregs2 .d1 hne, ← hlv, hLV_1, hy]; rfl
-          | some (.ireg r) => exact absurd hLY (hNotIregY r)
-        have hCall := hCodeCD.head; rw [← hPC2] at hCall
-        let newRegs : ArmReg → BitVec 64 := havocRegsFn s2
-        let newFregs : ArmFReg → BitVec 64 := havocFRegsFn s2
-        have hRV_eq : s2.fregs rv_reg = b := by rw [hRV_2, hz]; rfl
-        let s3 := (s2.havocCallerSaved newRegs newFregs) |>.setFReg dst_reg
-          (FloatBinOp.eval .fpow (s2.fregs lv_reg) (s2.fregs rv_reg)) |>.nextPC
-        have hStep3N : ArmStepsN prog s2 s3 1 :=
-          ArmStepsN.single (.callBinF .fpow dst_reg lv_reg rv_reg hCall)
-        have hDR_3 : s3.fregs dst_reg = (Value.float (FloatBinOp.eval .fpow a b)).encode := by
-          simp [s3, ArmState.setFReg, ArmState.nextPC, ArmState.havocCallerSaved, Value.encode]
-          rw [hLV_2, hRV_eq]
-        have hPC3 : s3.pc = pcMap pc + (vLoadVarFP layout y lv_reg).length +
-            (vLoadVarFP layout z rv_reg).length + 1 := by
-          simp only [s3, ArmState.nextPC, ArmState.setFReg, ArmState.havocCallerSaved] at hPC2 ⊢; omega
-        have hAM3 : s3.arrayMem = s2.arrayMem := by simp [s3, ArmState.havocCallerSaved]
-        have hRelHavoc : ExtStateRel layout σ (s2.havocCallerSaved newRegs newFregs) :=
-          ExtStateRel.havocCallerSaved_preserved hRel2 hNCS
-        by_cases hXFR : ∃ r, layout x = some (.freg r)
-        · obtain ⟨r_dst, hDst⟩ := hXFR
-          have hDR : dst_reg = r_dst := by
-            change (match layout x with | some (.freg r) => r | _ => .d0) = r_dst; rw [hDst]
-          have hStore : vStoreVarFP layout x dst_reg = [] := by simp [vStoreVarFP, hDst, hDR]
-          have hRel4 : ExtStateRel layout (σ[x ↦ .float (FloatBinOp.eval .fpow a b)]) s3 := by
-            show ExtStateRel layout (σ[x ↦ .float (FloatBinOp.eval .fpow a b)])
-              ((s2.havocCallerSaved newRegs newFregs) |>.setFReg dst_reg
-                (FloatBinOp.eval .fpow (s2.fregs lv_reg) (s2.fregs rv_reg))).nextPC
-            rw [hDR]
-            have hval : FloatBinOp.eval .fpow (s2.fregs lv_reg) (s2.fregs rv_reg) =
-                (Value.float (FloatBinOp.eval .fpow a b)).encode := by
-              simp [Value.encode]; rw [hLV_2, hRV_eq]
-            rw [hval]
-            exact (ExtStateRel.update_freg hRelHavoc hInjective hDst).nextPC
-          have h12 : ArmStepsN prog s s2 (k1 + k2) := ArmStepsN_trans hSteps1N hSteps2N
-          have hChain : ArmStepsN prog s s3 (k1 + k2 + 1) := ArmStepsN_trans h12 hStep3N
-          refine ⟨s3, k1 + k2 + 1, hChain, ?_, hRel4, ?_, ?_⟩
-          · intro pc' σ' am' _hCfg
-            rw [hInstrs, hk1', hk2', hStore]; simp [List.length_append]; omega
-          · show s3.pc = pcMap (pc + 1)
-            have := hPcNext _ _ rfl; simp [hStore] at this; omega
-          · simp [hAM3, hAM2, hAM1, hArrayMem]
-        · have hDR : dst_reg = .d0 := by
-            change (match layout x with | some (.freg r) => r | _ => .d0) = .d0
-            split
-            · next r h => exact absurd ⟨r, h⟩ hXFR
-            · rfl
-          have hRel3 : ExtStateRel layout σ s3 := by
-            show ExtStateRel layout σ
-              ((s2.havocCallerSaved newRegs newFregs) |>.setFReg dst_reg
-                (FloatBinOp.eval .fpow (s2.fregs lv_reg) (s2.fregs rv_reg))).nextPC
-            rw [hDR]; exact (ExtStateRel.setFReg_preserved hRelHavoc (fun v => hRegConv.not_d0 v)).nextPC
-          have hD0 : s3.fregs .d0 = (Value.float (FloatBinOp.eval .fpow a b)).encode := by
-            rw [← hDR]; exact hDR_3
-          have hCodeStore : CodeAt prog
-              (pcMap pc + (vLoadVarFP layout y lv_reg).length +
-                (vLoadVarFP layout z rv_reg).length + 1)
-              (vStoreVarFP layout x .d0) := by
-            rw [← hDR]
-            exact hCodeCD.tail
-          obtain ⟨s4, k4, hSteps4N, hk4, hRel4, hPC4, hAM4⟩ :=
-            vStoreVarFP_exec prog layout x (Value.float (FloatBinOp.eval .fpow a b)) σ s3
-              (pcMap pc + (vLoadVarFP layout y lv_reg).length +
-                (vLoadVarFP layout z rv_reg).length + 1)
-              hRel3 hInjective hRegConv hPC3 hD0 hCodeStore hNotIregX
-              (fun r h => absurd ⟨r, h⟩ hXFR)
-          have hk4' : k4 = (vStoreVarFP layout x dst_reg).length := by rw [hDR]; exact hk4
-          have h12 : ArmStepsN prog s s2 (k1 + k2) := ArmStepsN_trans hSteps1N hSteps2N
-          have h123 : ArmStepsN prog s s3 (k1 + k2 + 1) := ArmStepsN_trans h12 hStep3N
-          have hChain : ArmStepsN prog s s4 (k1 + k2 + 1 + k4) := ArmStepsN_trans h123 hSteps4N
-          refine ⟨s4, k1 + k2 + 1 + k4, hChain, ?_, hRel4, ?_, ?_⟩
-          · intro pc' σ' am' _hCfg
-            rw [hInstrs, hk1', hk2', hk4']; simp [List.length_append]; omega
-          · show s4.pc = pcMap (pc + 1)
-            have := hPcNext _ _ rfl; rw [show dst_reg = ArmFReg.d0 from hDR] at this; simp at this
-            omega
-          · simp [hAM4, hAM3, hAM2, hAM1, hArrayMem]
+      | fpow => simp [heq, isLibCallTAC] at hNotLib
       | fmin =>
         apply hSimple
         · have := hSome; simp [verifiedGenInstr, hRC, hII] at this; exact this.symm
@@ -5787,72 +5552,7 @@ theorem verifiedGenInstr_correct (prog : ArmProg) (layout : VarLayout) (pcMap : 
           omega
         · simp [hAM3, hAM2, hAM1, hArrayMem]
     · have hNotNat : op.isNative = false := by cases op <;> simp_all [FloatUnaryOp.isNative]
-      let newRegs : ArmReg → BitVec 64 := havocRegsFn s1
-      let newFregs : ArmFReg → BitVec 64 := havocFRegsFn s1
-      let s2 := (s1.havocCallerSaved newRegs newFregs) |>.setFReg dst_reg (op.eval (s1.fregs src_reg)) |>.nextPC
-      have hStep2N : ArmStepsN prog s1 s2 1 :=
-        ArmStepsN.single (.floatUnaryLibCall op dst_reg src_reg hCall hNotNat)
-      have hDR_2 : s2.fregs dst_reg = (Value.float (op.eval f)).encode := by
-        simp [s2, ArmState.setFReg, ArmState.nextPC, ArmState.havocCallerSaved, Value.encode]
-        rw [hSR_1, hy]; rfl
-      have hPC2 : s2.pc = pcMap pc + (vLoadVarFP layout y src_reg).length + 1 := by
-        simp only [s2, ArmState.nextPC, ArmState.setFReg, ArmState.havocCallerSaved, src_reg] at hPC1 ⊢; omega
-      have hAM2 : s2.arrayMem = s1.arrayMem := by simp [s2, ArmState.havocCallerSaved]
-      have hRelHavoc : ExtStateRel layout σ (s1.havocCallerSaved newRegs newFregs) :=
-        ExtStateRel.havocCallerSaved_preserved hRel1 (hNCSL x op y heq hNotNat)
-      by_cases hXFR : ∃ r, layout x = some (.freg r)
-      · obtain ⟨r_dst, hDst⟩ := hXFR
-        have hDR : dst_reg = r_dst := by
-          change (match layout x with | some (.freg r) => r | _ => .d0) = r_dst; rw [hDst]
-        have hStore : vStoreVarFP layout x dst_reg = [] := by simp [vStoreVarFP, hDst, hDR]
-        have hRel3 : ExtStateRel layout (σ[x ↦ .float (op.eval f)]) s2 := by
-          show ExtStateRel layout (σ[x ↦ .float (op.eval f)])
-            ((s1.havocCallerSaved newRegs newFregs) |>.setFReg dst_reg (op.eval (s1.fregs src_reg))).nextPC
-          rw [hDR]
-          have hval : op.eval (s1.fregs src_reg) = (Value.float (op.eval f)).encode := by
-            simp [Value.encode]; rw [hSR_1, hy]; rfl
-          rw [hval]
-          exact (ExtStateRel.update_freg hRelHavoc hInjective hDst).nextPC
-        have hChain : ArmStepsN prog s s2 (k1 + 1) := ArmStepsN_trans hSteps1N hStep2N
-        refine ⟨s2, k1 + 1, hChain, ?_, hRel3, ?_, ?_⟩
-        · intro pc' σ' am' _hCfg
-          rw [hInstrs, hk1', hStore]; simp [List.length_append]
-        · show s2.pc = pcMap (pc + 1)
-          have := hPcNext _ _ rfl; simp [hStore] at this; omega
-        · simp [hAM2, hAM1, hArrayMem]
-      · have hDR : dst_reg = .d0 := by
-          change (match layout x with | some (.freg r) => r | _ => .d0) = .d0
-          split
-          · next r h => exact absurd ⟨r, h⟩ hXFR
-          · rfl
-        have hRel2 : ExtStateRel layout σ s2 := by
-          show ExtStateRel layout σ
-            ((s1.havocCallerSaved newRegs newFregs) |>.setFReg dst_reg (op.eval (s1.fregs src_reg))).nextPC
-          rw [hDR]; exact (ExtStateRel.setFReg_preserved hRelHavoc (fun v => hRegConv.not_d0 v)).nextPC
-        have hD0 : s2.fregs .d0 = (Value.float (op.eval f)).encode := by
-          rw [← hDR]; exact hDR_2
-        have hCodeStore : CodeAt prog
-            (pcMap pc + (vLoadVarFP layout y src_reg).length + 1)
-            (vStoreVarFP layout x .d0) := by
-          rw [← hDR]
-          rw [show (vLoadVarFP layout y src_reg ++ [armOp]).length =
-            (vLoadVarFP layout y src_reg).length + 1 from by simp] at hCodeR
-          exact hCodeR
-        obtain ⟨s3, k3, hSteps3N, hk3, hRel3, hPC3, hAM3⟩ :=
-          vStoreVarFP_exec prog layout x (Value.float (op.eval f)) σ s2
-            (pcMap pc + (vLoadVarFP layout y src_reg).length + 1)
-            hRel2 hInjective hRegConv hPC2 hD0 hCodeStore hNotIregX
-            (fun r h => absurd ⟨r, h⟩ hXFR)
-        have hk3' : k3 = (vStoreVarFP layout x dst_reg).length := by rw [hDR]; exact hk3
-        have h12 : ArmStepsN prog s s2 (k1 + 1) := ArmStepsN_trans hSteps1N hStep2N
-        have hChain : ArmStepsN prog s s3 (k1 + 1 + k3) := ArmStepsN_trans h12 hSteps3N
-        refine ⟨s3, k1 + 1 + k3, hChain, ?_, hRel3, ?_, ?_⟩
-        · intro pc' σ' am' _hCfg
-          rw [hInstrs, hk1', hk3']; simp [List.length_append]; omega
-        · show s3.pc = pcMap (pc + 1)
-          have := hPcNext _ _ rfl; rw [show dst_reg = ArmFReg.d0 from hDR] at this; simp at this
-          omega
-        · simp [hAM3, hAM2, hAM1, hArrayMem]
+      simp [heq, isLibCallTAC, hNotNat] at hNotLib
   | fternop hinstr ha hb hc =>
     rename_i dst op a b c va vb vc
     have heq : instr = .fternop dst op a b c := Option.some.inj (hInstr.symm.trans hinstr)
@@ -5996,14 +5696,10 @@ theorem ext_backward_simulation (p : Prog) (armProg : ArmProg)
       pcMap (pc + 1) = pcMap pc + instrs.length)
     (hMapped : ∀ v, v ∈ instr.vars → layout v ≠ none)
     (hAD : arrayDecls = p.arrayDecls)
-    (hNCSL : ∀ x op y, instr = .floatUnary x op y → op.isNative = false → NoCallerSavedLayout layout)
-    (hNCSLBin : ∀ x y z, instr = .fbinop x .fpow y z → NoCallerSavedLayout layout)
-    (hNCSLPrintInt : ∀ v, instr = .printInt v → NoCallerSavedLayout layout)
-    (hNCSLPrintBool : ∀ v, instr = .printBool v → NoCallerSavedLayout layout)
-    (hNCSLPrintFloat : ∀ v, instr = .printFloat v → NoCallerSavedLayout layout)
-    (hNCSLPrintStr : ∀ lit, instr = .printString lit → NoCallerSavedLayout layout) :
+    -- Library calls are simulated separately (`step_simulation`).
+    (hNotLib : isLibCallTAC instr = false) :
     ∃ s' k, ArmStepsN armProg s s' k ∧
         (∀ pc' σ' am', cfg' = .run pc' σ' am' → k = instrs.length) ∧
         ExtSimRel layout pcMap divLabel boundsLabel cfg' s' :=
   verifiedGenInstr_correct armProg layout pcMap p pc σ am s haltLabel divLabel boundsLabel
-    arrayDecls boundsSafe hBoundsSafeOracle instr hInstr hRel instrs hSome hRC hII hPC tyCtx hWT hTS hWTL hMapped cfg' hStep hCode hPcNext hAD hNCSL hNCSLBin hNCSLPrintInt hNCSLPrintBool hNCSLPrintFloat hNCSLPrintStr
+    arrayDecls boundsSafe hBoundsSafeOracle instr hInstr hRel instrs hSome hRC hII hPC tyCtx hWT hTS hWTL hMapped cfg' hStep hCode hPcNext hAD hNotLib

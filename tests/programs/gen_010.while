@@ -9,4 +9,12 @@ B[0] := 100;
 A[(((v0 % 32) + 32) % 32)] := A[(((v1 % 32) + 32) % 32)];
 B[(((v2 % 32) + 32) % 32)] := B[(((v1 % 32) + 32) % 32)];
 A[8] := ((v4 - v2) - ((0 - 5) * v4));
-b1 := (v4 * 3) == v3
+b1 := (v4 * 3) == v3;
+printString("v0 = "); printInt(v0); printString("\n");
+printString("v1 = "); printInt(v1); printString("\n");
+printString("v2 = "); printInt(v2); printString("\n");
+printString("v3 = "); printInt(v3); printString("\n");
+printString("v4 = "); printInt(v4); printString("\n");
+printString("v5 = "); printInt(v5); printString("\n");
+if (b0) { printString("b0 = 1\n") } else { printString("b0 = 0\n") };
+if (b1) { printString("b1 = 1\n") } else { printString("b1 = 0\n") }

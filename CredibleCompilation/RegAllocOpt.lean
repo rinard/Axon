@@ -305,7 +305,6 @@ def renameInstr (coloring : List (Var × String)) (instr : TAC) : TAC :=
   | .goto l          => .goto l
   | .ifgoto be l     => .ifgoto (renameBoolExpr coloring be) l
   | .halt            => .halt
-  | .print fmt vs    => .print fmt (vs.map r)
   | .printInt v      => .printInt (r v)
   | .printBool v     => .printBool (r v)
   | .printFloat v    => .printFloat (r v)

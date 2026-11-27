@@ -1,3 +1,5 @@
 var x : int, y : int;
 x := 42;
-y := 0 - 7
+y := 0 - 7;
+printString("x = "); printInt(x); printString("\n");
+printString("y = "); printInt(y); printString("\n")

@@ -13,10 +13,9 @@ mechanically enforced at build time, not eyeballed. Subsets of the permitted set
 theorem is still clean); only a *disallowed* axiom fails.
 
 This gate is applied to the verified assembly encoder (`CredibleCompilation/AsmEnc.lean`). Note: the
-whole-pipeline capstone (`compileProgramAst_correctness`) is *not* clean under this gate — it
-legitimately depends on the two floating-point trust axioms (`FloatBinOp.fadd_comm`,
-`Flags.condHolds_float_correct`) and `native_decide`'s `Lean.ofReduceBool`/`Lean.trustCompiler`; the
-gate is applied to the encoder theorems, which are axiom-clean.
+whole-pipeline theorems are *not* clean under this gate — they depend on the floating-point trust
+axiom `FloatBinOp.fadd_comm`. `#assert_pipeline_axioms` permits exactly that one axiom in addition,
+and is applied to the top-level theorems in `PipelineCorrectness.lean`.
 -/
 
 open Lean Elab Command in
@@ -29,3 +28,15 @@ elab "#assert_clean_axioms " id:ident : command => do
   unless bad.isEmpty do
     throwError m!"AXIOM CHECK FAILED: '{name}' depends on disallowed axiom(s) {bad.toList} \
       (permitted: propext, Classical.choice, Quot.sound)"
+
+open Lean Elab Command in
+/-- Fail the build unless the named constant depends only on `propext`, `Classical.choice`,
+    `Quot.sound` and the float trust axiom `FloatBinOp.fadd_comm`. -/
+elab "#assert_pipeline_axioms " id:ident : command => do
+  let name ← liftCoreM <| realizeGlobalConstNoOverloadWithInfo id
+  let axs ← collectAxioms name
+  let allowed : List Name := [``propext, ``Classical.choice, ``Quot.sound, `FloatBinOp.fadd_comm]
+  let bad := axs.filter (fun a => !allowed.contains a)
+  unless bad.isEmpty do
+    throwError m!"AXIOM CHECK FAILED: '{name}' depends on disallowed axiom(s) {bad.toList} \
+      (permitted: propext, Classical.choice, Quot.sound, FloatBinOp.fadd_comm)"

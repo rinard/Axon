@@ -24,6 +24,8 @@ the temp `t` is dead after the fadd/fsub, and `t ≠ a`.
 
 Identity expression relations throughout — `FloatTernOp.eval .fmadd a b c`
 is definitionally `FloatBinOp.eval .fadd a (FloatBinOp.eval .fmul b c)`.
+That two-rounding meaning is intended; the hardware `fmadd` it is emitted as
+rounds once (see `FloatTernOp.eval`).
 At fused PCs the `origLabels` path covers both original instructions.
 -/
 

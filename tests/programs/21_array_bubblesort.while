@@ -19,4 +19,9 @@ while (i < n - 1) {
   };
   i := i + 1
 };
-r := A[0] * 10000 + A[1] * 1000 + A[2] * 100 + A[3] * 10 + A[4]
+r := A[0] * 10000 + A[1] * 1000 + A[2] * 100 + A[3] * 10 + A[4];
+printString("n = "); printInt(n); printString("\n");
+printString("i = "); printInt(i); printString("\n");
+printString("j = "); printInt(j); printString("\n");
+printString("t = "); printInt(t); printString("\n");
+printString("r = "); printInt(r); printString("\n")

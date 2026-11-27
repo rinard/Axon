@@ -10,4 +10,7 @@ while (i < n) {
   B[i] := A[i];
   i := i + 1
 };
-s := B[0] + B[1] + B[2] + B[3]
+s := B[0] + B[1] + B[2] + B[3];
+printString("n = "); printInt(n); printString("\n");
+printString("i = "); printInt(i); printString("\n");
+printString("s = "); printInt(s); printString("\n")

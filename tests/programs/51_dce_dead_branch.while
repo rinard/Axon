@@ -6,4 +6,7 @@ if (x == 1) {
 } else {
   z := 200;
   y := 999
-}
+};
+printString("x = "); printInt(x); printString("\n");
+printString("y = "); printInt(y); printString("\n");
+printString("z = "); printInt(z); printString("\n")

@@ -4,4 +4,6 @@ i := 0;
 while (i < 5) {
   x := x + 1.5;
   i := i + 1
-}
+};
+printString("x = "); printFloat(x); printString("\n");
+printString("i = "); printInt(i); printString("\n")

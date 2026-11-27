@@ -5,4 +5,7 @@ while (b != 0) {
   t := b;
   b := a % b;
   a := t
-}
+};
+printString("a = "); printInt(a); printString("\n");
+printString("b = "); printInt(b); printString("\n");
+printString("t = "); printInt(t); printString("\n")

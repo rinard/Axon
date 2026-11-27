@@ -90,10 +90,9 @@ def lookupExpr (inv : EInv) (v : Var) : Option Expr :=
 
 /-- Reassociate sub-expressions involving literals after simplification.
     Normalizes patterns like `(n - x) - m → (n - m) - x` and
-    `n - (x + m) → (n - m) - x` so that the checker can verify
-    induction variable elimination (countdown vs recomputation).
-    Also normalizes `(n - x) + m → (n + m) - x` and `n - (x - m) → (n + m) - x`
-    for additive induction variable elimination. -/
+    `n - (x + m) → (n - m) - x`, and `(n - x) + m → (n + m) - x` and
+    `n - (x - m) → (n + m) - x`, so that expressions a pass rewrites by
+    reassociating constants compare equal in the checker. -/
 def Expr.reassoc : BinOp → Expr → Expr → Expr
   | .add, .bin .sub (.lit na) x, .lit nb => .bin .sub (.lit (na + nb)) x
   | .sub, .bin .sub (.lit na) x, .lit nb => .bin .sub (.lit (na - nb)) x
@@ -329,7 +328,6 @@ def collectAllVars (p1 p2 : Prog) : List Var :=
     | .fternop x _ a b c => [x, a, b, c]
     | .arrLoad x _ idx _ => [x, idx]
     | .arrStore _ idx val _ => [idx, val]
-    | .print _ vs => vs
     | .ifgoto b _    => b.vars
     | _              => []
   let go (code : Array TAC) := code.toList.foldl (fun acc i => acc ++ extract i) ([] : List Var)
@@ -466,7 +464,7 @@ def buildInstrCerts1to1 (trans : Prog) (allVars : List Var) : Array EInstrCert :
     | some (.fbinop _ _ _ _) | some (.intToFloat _ _) | some (.floatToInt _ _) | some (.floatUnary _ _ _)
     | some (.fternop _ _ _ _ _)
     | some (.arrLoad _ _ _ _) | some (.arrStore _ _ _ _)
-    | some (.print _ _) | some (.printInt _) | some (.printBool _) | some (.printFloat _) | some (.printString _) =>
+    | some (.printInt _) | some (.printBool _) | some (.printFloat _) | some (.printString _) =>
       { pc_orig := i, rel := idRel,
         transitions := [{ origLabels := [i + 1], rel := idRel, rel_next := idRel }] }
     | some (.goto l) =>
@@ -986,7 +984,7 @@ def computeNextPC (instr : TAC) (pc : Label) (ss : SymStore) (inv : EInv) : Opti
   | .const _ _ | .copy _ _ | .binop _ _ _ _ | .boolop _ _ => some (pc + 1)
   | .fbinop _ _ _ _ | .intToFloat _ _ | .floatToInt _ _ | .floatUnary _ _ _ | .fternop _ _ _ _ _ => some (pc + 1)
   | .arrLoad _ _ _ _ | .arrStore _ _ _ _ => some (pc + 1)
-  | .print _ _ | .printInt _ | .printBool _ | .printFloat _ | .printString _ => some (pc + 1)
+  | .printInt _ | .printBool _ | .printFloat _ | .printString _ => some (pc + 1)
   | .goto l => some l
   | .ifgoto b l =>
     match b.symEval ss inv with
@@ -1049,7 +1047,7 @@ def computeNextPCFast (instr : TAC) (pc : Label) (ss : SymStore)
   | .const _ _ | .copy _ _ | .binop _ _ _ _ | .boolop _ _ => some (pc + 1)
   | .fbinop _ _ _ _ | .intToFloat _ _ | .floatToInt _ _ | .floatUnary _ _ _ | .fternop _ _ _ _ _ => some (pc + 1)
   | .arrLoad _ _ _ _ | .arrStore _ _ _ _ => some (pc + 1)
-  | .print _ _ | .printInt _ | .printBool _ | .printFloat _ | .printString _ => some (pc + 1)
+  | .printInt _ | .printBool _ | .printFloat _ | .printString _ => some (pc + 1)
   | .goto l => some l
   | .ifgoto b l =>
     match b.symEvalFast ss invMap fuel with

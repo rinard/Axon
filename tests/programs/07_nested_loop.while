@@ -8,4 +8,7 @@ while (i < 10) {
     j := j + 1
   };
   i := i + 1
-}
+};
+printString("i = "); printInt(i); printString("\n");
+printString("j = "); printInt(j); printString("\n");
+printString("s = "); printInt(s); printString("\n")

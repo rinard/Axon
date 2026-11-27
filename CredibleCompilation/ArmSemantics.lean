@@ -146,14 +146,6 @@ inductive ArmStep (prog : ArmProg) : ArmState → ArmState → Prop where
     prog[s.pc]? = some (.b lbl) →
     ArmStep prog s { s with pc := lbl }
 
-  /-- Print library call: havocs all caller-saved registers to arbitrary
-      values (models `bl _printf`). Post-call register contents are given
-      by the opaque `havocRegsFn`/`havocFRegsFn` oracles — determined by
-      the pre-call state but invisible to downstream proofs. -/
-  | printCall (lines : List String) :
-    prog[s.pc]? = some (.printCall lines) →
-    ArmStep prog s (s.havocCallerSaved (havocRegsFn s) (havocFRegsFn s) |>.nextPC)
-
   /-- Typed integer print library call (`bl _printInt`): havocs all
       caller-saved registers, no return value. Argument is consumed from `x0`
       by the C runtime; no part of the modeled state observes that read. -/
@@ -434,7 +426,6 @@ theorem ArmStep_total_of_codeAt {prog : ArmProg} {s : ArmState} {i : ArmInstr}
   | lslR rd rn rm => exact ⟨_, .lslR rd rn rm h⟩
   | asrR rd rn rm => exact ⟨_, .asrR rd rn rm h⟩
   | b lbl => exact ⟨_, .branch lbl h⟩
-  | printCall lines => exact ⟨_, .printCall lines h⟩
   | callPrintI => exact ⟨_, .callPrintI h⟩
   | callPrintB => exact ⟨_, .callPrintB h⟩
   | callPrintF => exact ⟨_, .callPrintF h⟩
@@ -1552,6 +1543,17 @@ def verifiedGenBoolExpr (layout : VarLayout) (be : BoolExpr) : List ArmInstr :=
 -- § 8d. Verified instruction codegen
 -- ============================================================
 
+/-- Is a TAC instruction a library call that clobbers caller-saved registers?
+    This includes non-native float unary ops (exp, sin, …) and fpow. -/
+def isLibCallTAC : TAC → Bool
+  | .floatUnary _ op _ => !op.isNative
+  | .fbinop _ .fpow _ _ => true
+  | .printInt _ => true
+  | .printBool _ => true
+  | .printFloat _ => true
+  | .printString _ => true
+  | _ => false
+
 /-- Generate verified ARM64 instructions for a TAC instruction.
     Takes `VarLayout` (register allocation) and per-array-access `boundsSafe` flag.
     Mirrors `formalGenInstr` but supports register-allocated variables and bounds-check elimination.
@@ -1755,7 +1757,6 @@ def verifiedGenInstr (layout : VarLayout) (pcMap : Nat → Nat) (instr : TAC)
         | .fmsub => ArmInstr.fmsubR dst_reg b_reg c_reg a_reg
       some (vLoadVarFP layout a a_reg ++ vLoadVarFP layout b b_reg ++
         vLoadVarFP layout c c_reg ++ [fpInstr] ++ vStoreVarFP layout dst dst_reg)
-  | .print _ _ => none      -- handled by unverified codegen path
   | .printInt v =>
     -- Verified path: load value into x0, then bl _printInt.
     -- Argument register is fixed by ARM64 calling convention.
@@ -2427,8 +2428,7 @@ theorem verifiedGenInstr_printString_output_pos
   simp
 
 /-- Unified: `verifiedGenInstr` emits ≥ 1 ARM instruction for every TAC
-    constructor except `.print` (which returns `none` and is vacuous under
-    `hGen : ... = some instrs`). Dispatches to the per-constructor
+    constructor. Dispatches to the per-constructor
     `output_pos` lemmas. Consumed by `bodyPerPC_length_pos` in CodeGen. -/
 theorem verifiedGenInstr_output_pos
     (Γ : TyCtx) (layout : VarLayout) (pcMap : Nat → Nat) (instr : TAC)
@@ -2486,7 +2486,6 @@ theorem verifiedGenInstr_output_pos
   | fternop dst op a b c =>
     exact verifiedGenInstr_fternop_output_pos Γ layout pcMap dst op a b c
       haltS divS boundsS arrayDecls safe hGen hRC hInj hWTL hWTI hMapped
-  | print _ _ => simp [verifiedGenInstr] at hGen
   | printInt v =>
     exact verifiedGenInstr_printInt_output_pos Γ layout pcMap v
       haltS divS boundsS arrayDecls safe hGen hRC hInj hWTL hWTI hMapped
@@ -2563,8 +2562,6 @@ theorem verifiedGenInstr_length_pcMap_ind
   | fternop x op a b c =>
     simp only [verifiedGenInstr] at h1 h2
     split at h1 <;> simp_all <;> split at h2 <;> simp_all
-  | print fmt vs =>
-    simp [verifiedGenInstr] at h1
   | printInt v =>
     simp only [verifiedGenInstr] at h1 h2
     split at h1 <;> simp_all <;> split at h2 <;> simp_all
@@ -2647,8 +2644,6 @@ theorem verifiedGenInstr_length_params_ind
   | fternop x op a b c =>
     simp only [verifiedGenInstr] at h1 h2
     split at h1 <;> simp_all <;> split at h2 <;> simp_all
-  | print fmt vs =>
-    simp [verifiedGenInstr] at h1
   | printInt v =>
     simp only [verifiedGenInstr] at h1 h2
     split at h1 <;> simp_all <;> split at h2 <;> simp_all
